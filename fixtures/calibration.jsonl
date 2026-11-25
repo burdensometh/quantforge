@@ -1,0 +1,5 @@
+
+{"id":"zero","inputs":{"features":[0,0,0],"residual":[0,0]}}
+{"id":"mixed","inputs":{"features":[1,-2,0.5],"residual":[0.25,-1]}}
+{"id":"negative","inputs":{"features":[-2,-1,-0.75],"residual":[-2,1]}}
+{"id":"positive","inputs":{"features":[2,1,1],"residual":[2,2]}}

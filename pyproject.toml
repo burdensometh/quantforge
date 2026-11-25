@@ -1,0 +1,18 @@
+
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantforge"
+version = "0.1.0"
+description = "Calibrate a floating graph and run a portable symmetric int8 model"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+quantforge = "quantforge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,15 @@
+
+{
+  "version": 1,
+  "name": "two-branch-demo",
+  "inputs": [{"id":"features","width":3},{"id":"residual","width":2}],
+  "nodes": [
+    {"id":"left", "op":"dense", "inputs":["features"], "weights":{"layout":"in-out","rows":[[1.0,-2.0],[-0.5,0.25],[0.2,0.75]]}, "bias":[0.125,-0.25]},
+    {"id":"right", "op":"dense", "inputs":["residual"], "weights":{"layout":"out-in","rows":[[1.0,0.25],[-0.75,1.5]]}, "bias":[0.0,0.125]},
+    {"id":"positive", "op":"relu", "inputs":["left"]},
+    {"id":"merge", "op":"add", "inputs":["positive","right"]},
+    {"id":"joined", "op":"concat", "inputs":["left","merge"]},
+    {"id":"final", "op":"identity", "inputs":["joined"]}
+  ],
+  "outputs":["merge","final"]
+}
