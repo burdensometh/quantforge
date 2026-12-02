@@ -41,6 +41,16 @@ selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.
 
+`calibrate --dense-rounding single-round` selects the optional Dense
+single-rounding regime: input-weight products and the bias are summed
+exactly and each output channel is rounded to binary64 just once. An
+overflowing product is accepted when the exact total is finite; a total
+that cannot be represented rejects the row without changing any
+statistic. The regime is saved with the calibration and reused by
+checkpoint resume and `review-ranges`. The default `v1` regime is not
+written to the payload, so its summaries, outputs and digests are
+unchanged. See [the v1 format](docs/v1.md) for the exact contract.
+
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
 workload benchmark with `python3 benchmarks/workload.py`.

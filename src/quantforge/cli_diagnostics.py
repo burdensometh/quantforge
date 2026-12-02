@@ -17,6 +17,7 @@ from .compare.measurement import measure_sample
 from .compare.regression import assess_recalibration
 from .compare.replay import replay
 from .graph.contracts import fail
+from .graph.execute import DENSE_ROUNDINGS, DENSE_V1
 from .graph.inspect import inspect_graph
 from .kernel.bounds import preflight
 from .kernel.witness import explain
@@ -42,6 +43,8 @@ def add_diagnostics(commands: _SubParsersAction) -> None:
     scan.add_argument("samples", type=Path)
     scan.add_argument("--evaluate", action="store_true", help="also validate floating computation")
     scan.add_argument("--max-issues", type=int, default=20)
+    scan.add_argument("--dense-rounding", choices=DENSE_ROUNDINGS, default=DENSE_V1,
+                      help="Dense summation regime used when --evaluate is set")
 
     bounds = commands.add_parser("preflight", help="propagate input code intervals through the model")
     bounds.add_argument("model", type=Path)
@@ -132,7 +135,8 @@ def dispatch_diagnostics(args: Namespace) -> tuple[dict[str, Any], int]:
         return result.to_dict(), 0
     if args.command == "scan-feed":
         result = scan_file(load_graph(args.graph), args.samples,
-                           evaluate_graph=args.evaluate, max_issues=args.max_issues)
+                           evaluate_graph=args.evaluate, max_issues=args.max_issues,
+                           dense_rounding=args.dense_rounding)
         return result.to_dict(), 0 if result.valid else 3
     if args.command == "preflight":
         model = load_model(args.model)

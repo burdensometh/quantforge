@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 from ..graph.contracts import array, content_digest, digest_text, enum_text, exact_keys
 from ..graph.contracts import fail, fields, identifier, integer, member
+from ..graph.execute import DENSE_ROUNDINGS, DENSE_V1, check_dense_rounding
 from ..graph.model import Graph
 from .range import Range
 from .samples import EMPTY_PREFIX
@@ -63,6 +64,7 @@ class Calibration:
     prefix: str
     signals: Mapping[str, Range]
     weights: Mapping[str, WeightRanges]
+    dense_rounding: str = DENSE_V1
 
     @property
     def digest(self) -> str:
@@ -73,7 +75,7 @@ class Calibration:
         return self.status == "frozen"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "graph_digest": self.graph_digest,
             "status": self.status,
             "samples": self.samples,
@@ -81,28 +83,36 @@ class Calibration:
             "signals": {name: entry.to_dict() for name, entry in self.signals.items()},
             "weights": {name: entry.to_dict() for name, entry in self.weights.items()},
         }
+        if self.dense_rounding != DENSE_V1:
+            payload["dense_rounding"] = self.dense_rounding
+        return payload
 
     @classmethod
-    def new(cls, graph: Graph) -> Calibration:
+    def new(cls, graph: Graph, dense_rounding: str = DENSE_V1) -> Calibration:
+        dense_rounding = check_dense_rounding(dense_rounding)
         signals = MappingProxyType({name: Range() for name in graph.signal_names})
         return cls(graph.digest, "collecting", 0, EMPTY_PREFIX, signals,
-                   MappingProxyType(weight_ranges(graph)))
+                   MappingProxyType(weight_ranges(graph)), dense_rounding)
 
     @classmethod
     def from_dict(cls, value: Any, location: str = "calibration") -> Calibration:
         obj = fields(value, location, {"graph_digest", "status", "samples", "prefix",
-                                       "signals", "weights"})
+                                       "signals", "weights"}, {"dense_rounding"})
         graph_digest = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         status = enum_text(obj["status"], member(location, "status"), STATES)
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
         prefix = digest_text(obj["prefix"], member(location, "prefix"))
         if (prefix == EMPTY_PREFIX) != (samples == 0):
             fail("prefix", location, "accepted-prefix evidence disagrees with sample count")
+        dense_rounding = DENSE_V1
+        if "dense_rounding" in obj:
+            dense_rounding = enum_text(obj["dense_rounding"],
+                                       member(location, "dense_rounding"), DENSE_ROUNDINGS)
         signals = _read_map(obj["signals"], member(location, "signals"), Range.from_dict)
         weights = _read_map(obj["weights"], member(location, "weights"), WeightRanges.from_dict)
         if not signals or any(item.empty != (samples == 0) for item in signals.values()):
             fail("coverage", location, "signal emptiness disagrees with accepted sample count")
-        return cls(graph_digest, status, samples, prefix, signals, weights)
+        return cls(graph_digest, status, samples, prefix, signals, weights, dense_rounding)
 
     def check_graph(self, graph: Graph) -> None:
         if self.graph_digest != graph.digest:

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..calibrate import Calibration, CalibrationSession
 from ..graph.contracts import fail
+from ..graph.execute import DENSE_V1, check_dense_rounding
 from ..graph.model import Graph
 from ..quant import IntModel
 from .io import WriteHook, read_document, read_envelope, write_document, write_envelope
@@ -53,7 +54,8 @@ def load_calibration(path: str | Path, graph: Graph | None = None) -> Calibratio
 
 
 def open_checkpoint(path: str | Path, graph: Graph, *,
-                    resume: bool = False, hook: WriteHook | None = None) -> CalibrationSession:
+                    resume: bool = False, hook: WriteHook | None = None,
+                    dense_rounding: str | None = None) -> CalibrationSession:
     target = Path(path).resolve()
     with locked_target(target):
         if resume:
@@ -62,10 +64,17 @@ def open_checkpoint(path: str | Path, graph: Graph, *,
             state = load_calibration(target, graph)
             if state.frozen:
                 fail("frozen", str(target), "cannot resume a frozen checkpoint")
+            if dense_rounding is not None:
+                dense_rounding = check_dense_rounding(dense_rounding)
+                if dense_rounding != state.dense_rounding:
+                    fail("dense-rounding", str(target),
+                         f"requested {dense_rounding!r} but the checkpoint uses "
+                         f"{state.dense_rounding!r}")
         else:
             if target.exists():
                 fail("checkpoint", str(target), "use a new file or explicitly resume")
-            state = Calibration.new(graph)
+            regime = DENSE_V1 if dense_rounding is None else check_dense_rounding(dense_rounding)
+            state = Calibration.new(graph, regime)
             save_calibration(target, state, hook=hook)
     generation = state.digest
 
@@ -77,4 +86,5 @@ def open_checkpoint(path: str | Path, graph: Graph, *,
                 fail("checkpoint-changed", str(target), "reopen before writing more samples")
             generation = save_calibration(target, next_state, hook=hook)
 
-    return CalibrationSession(graph, state, commit=commit)
+    return CalibrationSession(graph, state, commit=commit,
+                              dense_rounding=state.dense_rounding)

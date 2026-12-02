@@ -11,6 +11,7 @@ from .calibrate import Calibration, CalibrationSession, read_samples
 from .compare import Report, compare, load_report, save_report
 from .compare.analyze import IntegerAudit, audit_integer, check_pair
 from .graph.contracts import fail
+from .graph.execute import DENSE_V1, check_dense_rounding
 from .graph.model import Graph
 from .kernel import Runner
 from .portable import ExecutionRecord, load_calibration, load_execution, load_graph
@@ -30,7 +31,9 @@ def _different_paths(inputs: tuple[str | Path, ...], output: str | Path) -> None
 
 def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str | Path, *,
                    checkpoint: bool = False, resume: bool = False,
-                   keep_open: bool = False) -> Calibration:
+                   keep_open: bool = False,
+                   dense_rounding: str = DENSE_V1) -> Calibration:
+    dense_rounding = check_dense_rounding(dense_rounding)
     _different_paths((graph_path, samples_path), output)
     if resume and not checkpoint:
         fail("argument", "calibrate", "resume requires a checkpoint")
@@ -38,9 +41,10 @@ def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str
         fail("argument", "calibrate", "keep-open requires a checkpoint")
     graph = load_graph(graph_path)
     if checkpoint:
-        session = open_checkpoint(output, graph, resume=resume)
+        session = open_checkpoint(output, graph, resume=resume,
+                                  dense_rounding=None if resume else dense_rounding)
     else:
-        session = CalibrationSession(graph)
+        session = CalibrationSession(graph, dense_rounding=dense_rounding)
     session.observe_all(read_samples(samples_path))
     state = session.state if keep_open else session.freeze()
     if not checkpoint:

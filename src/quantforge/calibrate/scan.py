@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
 from ..graph.contracts import QuantForgeError, fail, strict_loads
-from ..graph.execute import bind_inputs, evaluate
+from ..graph.execute import DENSE_V1, bind_inputs, check_dense_rounding, evaluate
 from ..graph.model import Graph
 from .samples import EMPTY_PREFIX, MAX_SAMPLE_BYTES, Sample, extend_prefix, sample_digest
 
@@ -77,9 +77,10 @@ def _all_lines(source: BinaryIO) -> Iterator[_Raw]:
 
 
 def scan_feed(graph: Graph, source: BinaryIO, label: str, *, evaluate_graph: bool = False,
-              max_issues: int = 20) -> FeedScan:
+              max_issues: int = 20, dense_rounding: str = DENSE_V1) -> FeedScan:
     if type(max_issues) is not int or not 0 <= max_issues <= 1024:
         fail("bounds", "scan-feed.max-issues", "expected integer from 0 through 1024")
+    dense_rounding = check_dense_rounding(dense_rounding)
     counts = {"blank": 0, "accepted": 0, "rejected": 0}
     issues = []
     prefix = EMPTY_PREFIX
@@ -96,7 +97,7 @@ def scan_feed(graph: Graph, source: BinaryIO, label: str, *, evaluate_graph: boo
             sample = Sample.from_value(strict_loads(row.raw, location), location)
             bound = bind_inputs(graph.inputs, sample.inputs, location)
             if evaluate_graph:
-                evaluate(graph, bound)
+                evaluate(graph, bound, dense_rounding=dense_rounding)
             prefix = extend_prefix(prefix, sample_digest(sample.reference, bound))
             counts["accepted"] += 1
         except QuantForgeError as exc:
@@ -108,6 +109,7 @@ def scan_feed(graph: Graph, source: BinaryIO, label: str, *, evaluate_graph: boo
 
 
 def scan_file(graph: Graph, path: str | Path, *, evaluate_graph: bool = False,
-              max_issues: int = 20) -> FeedScan:
+              max_issues: int = 20, dense_rounding: str = DENSE_V1) -> FeedScan:
     with Path(path).open("rb") as stream:
-        return scan_feed(graph, stream, str(path), evaluate_graph=evaluate_graph, max_issues=max_issues)
+        return scan_feed(graph, stream, str(path), evaluate_graph=evaluate_graph,
+                         max_issues=max_issues, dense_rounding=dense_rounding)

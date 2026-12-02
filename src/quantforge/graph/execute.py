@@ -4,12 +4,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
+import math
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from .contracts import fail
+from .contracts import enum_text, fail
 from .model import Graph, Node, Port
 from .tensor import Vector, checked_fsum, vector
+
+DENSE_V1 = "v1"
+DENSE_SINGLE_ROUND = "single-round"
+DENSE_ROUNDINGS = (DENSE_V1, DENSE_SINGLE_ROUND)
+
+
+def check_dense_rounding(value: Any, location: str = "dense-rounding") -> str:
+    return enum_text(value, location, DENSE_ROUNDINGS)
+
+
+def _rounded_binary64(exact: Fraction, location: str) -> float:
+    try:
+        value = float(exact)
+    except OverflowError:
+        fail("float-overflow", location, "floating accumulation did not yield a finite value")
+    if not math.isfinite(value):
+        fail("float-overflow", location, "floating accumulation did not yield a finite value")
+    return value
 
 
 def bind_inputs(ports: tuple[Port, ...], source: Any,
@@ -41,8 +61,23 @@ def dense(node: Node, inputs: Vector) -> Vector:
     )
 
 
-def apply(node: Node, sources: tuple[Vector, ...]) -> Vector:
+def dense_single_round(node: Node, inputs: Vector) -> Vector:
+    """Exact product-and-bias sum with one binary64 rounding per output channel."""
+    weights = node.weights
+    assert weights is not None
+    output = []
+    for channel, row in enumerate(weights.channels()):
+        accumulator = Fraction(node.bias[channel])
+        for value, coeff in zip(inputs, row, strict=True):
+            accumulator += Fraction(value) * Fraction(coeff)
+        output.append(_rounded_binary64(accumulator, node.name))
+    return tuple(output)
+
+
+def apply(node: Node, sources: tuple[Vector, ...], dense_rounding: str) -> Vector:
     if node.op == "dense":
+        if dense_rounding == DENSE_SINGLE_ROUND:
+            return dense_single_round(node, sources[0])
         return dense(node, sources[0])
     if node.op == "relu":
         return tuple(max(0.0, value) for value in sources[0])
@@ -62,10 +97,10 @@ class FloatRun:
     signals: Mapping[str, Vector]
 
 
-def evaluate(graph: Graph, inputs: Any) -> FloatRun:
+def evaluate(graph: Graph, inputs: Any, *, dense_rounding: str = DENSE_V1) -> FloatRun:
     values = bind_inputs(graph.inputs, inputs)
     for node in graph.nodes:
         sources = tuple(values[name] for name in node.inputs)
-        values[node.name] = apply(node, sources)
+        values[node.name] = apply(node, sources, dense_rounding)
     selected = {name: values[name] for name in graph.outputs}
     return FloatRun(MappingProxyType(selected), MappingProxyType(values))

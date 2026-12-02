@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Callable, Iterable
 
 from ..graph.contracts import fail
-from ..graph.execute import evaluate
+from ..graph.execute import DENSE_V1, check_dense_rounding, evaluate
 from ..graph.model import Graph
 from .range import Range
 from .samples import Sample, extend_prefix, sample_digest
@@ -20,10 +20,18 @@ ObserveHook = Callable[[str, Calibration, Sample], None]
 
 class CalibrationSession:
     def __init__(self, graph: Graph, state: Calibration | None = None,
-                 *, commit: Commit | None = None) -> None:
+                 *, commit: Commit | None = None,
+                 dense_rounding: str | None = None) -> None:
         if state is None:
-            state = Calibration.new(graph)
+            state = Calibration.new(graph, DENSE_V1 if dense_rounding is None
+                                    else check_dense_rounding(dense_rounding))
         else:
+            if dense_rounding is not None:
+                dense_rounding = check_dense_rounding(dense_rounding)
+                if dense_rounding != state.dense_rounding:
+                    fail("dense-rounding", "calibration",
+                         f"session requested {dense_rounding!r} but the stored calibration uses "
+                         f"{state.dense_rounding!r}")
             state.check_graph(graph)
         self.graph = graph
         self._state = state
@@ -43,7 +51,8 @@ class CalibrationSession:
         previous = self._state
         if previous.frozen:
             fail("frozen", sample.location, "start a new session to observe more samples")
-        run = evaluate(self.graph, sample.inputs)
+        run = evaluate(self.graph, sample.inputs,
+                       dense_rounding=self._state.dense_rounding)
         bound = {port.name: run.signals[port.name] for port in self.graph.inputs}
         incoming = sample_digest(sample.reference, bound)
         signals = {
