@@ -33,6 +33,9 @@ def _parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--checkpoint", action="store_true", help="persist each accepted row")
     calibrate.add_argument("--resume", action="store_true", help="append fresh rows to an open checkpoint")
     calibrate.add_argument("--keep-open", action="store_true", help="leave a checkpoint collecting")
+    calibrate.add_argument("--quantile", type=float, default=None,
+                           help="weighted absolute quantile level in (0,1] for activation ranges; "
+                                "weighted rows in the feed enable weighted accounting automatically")
 
     compile_graph = commands.add_parser("compile", help="write a portable v1 int8 model")
     compile_graph.add_argument("graph", type=Path)
@@ -100,8 +103,17 @@ def _inspect(args: argparse.Namespace) -> dict[str, Any]:
 def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "calibrate":
         state = calibrate_file(args.graph, args.samples, args.output, checkpoint=args.checkpoint,
-                               resume=args.resume, keep_open=args.keep_open)
-        return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
+                               resume=args.resume, keep_open=args.keep_open,
+                               quantile=args.quantile)
+        result: dict[str, Any] = {"digest": state.digest, "status": state.status,
+                                  "samples": state.samples}
+        if state.weighting is not None:
+            result["weighting"] = {
+                "quantile": state.weighting.quantile,
+                "total_weight": state.weighting.total_weight,
+                "rows": state.weighting.rows,
+            }
+        return result, 0
     if args.command == "compile":
         compiled = compile_file(args.graph, args.calibration, args.output)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0

@@ -97,7 +97,7 @@ def scan_feed(graph: Graph, source: BinaryIO, label: str, *, evaluate_graph: boo
             bound = bind_inputs(graph.inputs, sample.inputs, location)
             if evaluate_graph:
                 evaluate(graph, bound)
-            prefix = extend_prefix(prefix, sample_digest(sample.reference, bound))
+            prefix = extend_prefix(prefix, sample_digest(sample.reference, bound, sample.weight))
             counts["accepted"] += 1
         except QuantForgeError as exc:
             counts["rejected"] += 1

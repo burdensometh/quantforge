@@ -6,15 +6,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from ..calibrate import Calibration
+from ..calibrate import Calibration, Sample
 from ..calibrate.coverage import project
+from ..calibrate.weights import EMPTY_WEIGHT_PREFIX, extend_weight_prefix
 from ..graph.contracts import fail, finite
 from ..graph.model import Graph
 from ..kernel import Runner, Saturation
 from ..quant import IntModel
 from .metrics import ErrorBuffer
 from .reference import float_reference, integer_reference
-from .report import LayerReport, Report
+from .report import LayerReport, Report, ReportWeighting
 
 
 def check_pair(graph: Graph, model: IntModel) -> None:
@@ -26,6 +27,15 @@ def check_pair(graph: Graph, model: IntModel) -> None:
     actual = tuple((node.name, node.op, node.inputs) for node in model.nodes)
     if expected != actual:
         fail("topology", "comparison", "integer model diverges from source topology")
+
+
+def _row_inputs_and_weight(sample: Any) -> tuple[Any, int, bool]:
+    """Return ``(raw_inputs, resolved_weight, explicit)`` for a feed row."""
+    if isinstance(sample, Sample):
+        if sample.weight is not None:
+            return sample.inputs, sample.weight, True
+        return sample.inputs, 1, False
+    return sample, 1, False
 
 
 def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, float]:
@@ -45,6 +55,7 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
     check_pair(graph, model)
     budgets = _validate_limits(limits or {}, graph)
     coverage = None
+    cal_weighting = calibration.weighting if calibration is not None else None
     if calibration is not None:
         if calibration.digest != model.calibration_digest:
             fail("calibration-identity", "comparison", "selected statistics did not compile the model")
@@ -54,23 +65,44 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
     errors = {name: ErrorBuffer() for name in names}
     saturation = {name: Saturation() for name in names}
     samples_seen = 0
+    weight_prefix = EMPTY_WEIGHT_PREFIX
+    total_weight = 0
+    feed_weighted = False
     for sample in samples:
-        floated = float_reference(graph, sample)
-        integer = runner.run(sample, trace=True)
+        inputs, row_weight, explicit = _row_inputs_and_weight(sample)
+        if explicit:
+            feed_weighted = True
+        floated = float_reference(graph, inputs)
+        integer = runner.run(inputs, trace=True)
         assert integer.trace is not None
         for name in names:
             scaled = tuple(value * model.scales[name] for value in integer.trace[name])
-            errors[name].add(floated[name], scaled, f"comparison.{name}")
+            errors[name].add(floated[name], scaled, f"comparison.{name}", weight=row_weight)
             saturation[name] = saturation[name].merge(integer.saturation[name])
+        weight_prefix = extend_weight_prefix(weight_prefix, row_weight)
+        total_weight += row_weight
         samples_seen += 1
+    report_weighting: ReportWeighting | None = None
+    if cal_weighting is not None:
+        if (cal_weighting.total_weight != total_weight
+                or cal_weighting.rows != samples_seen
+                or cal_weighting.weight_prefix != weight_prefix):
+            fail("weight-mismatch", "comparison.samples",
+                 "comparison feed does not carry the same sample weights as the frozen calibration")
+        report_weighting = ReportWeighting(
+            cal_weighting.quantile, total_weight, samples_seen, weight_prefix)
+    elif feed_weighted:
+        report_weighting = ReportWeighting(
+            None, total_weight, samples_seen, weight_prefix)
     layers = []
     for name in names:
-        metrics = errors[name].finish()
+        metrics = errors[name].finish(f"comparison.{name}")
         limit = budgets.get(name)
         violation = limit is not None and metrics.maximum is not None and metrics.maximum > limit
         layers.append(LayerReport(name, graph.widths[name], name in graph.outputs,
                                   metrics, saturation[name], limit, violation))
-    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage)
+    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage,
+                  report_weighting)
 
 
 @dataclass(frozen=True, slots=True)

@@ -34,6 +34,28 @@ by input port, or an object with a sample `id` and `inputs`. Blank lines
 are ignored. Values must be finite. Each sample is evaluated before
 its observations become visible to calibration.
 
+Sample rows may additionally carry a non-negative integer `"weight"`
+(e.g. `{"id":"row-7","inputs":{...},"weight":3}`). Weighted rows are
+counted with repetition in calibration and comparison: the activation
+range is the weighted absolute-value quantile at the `--quantile` level
+(`0 < Q <= 1`, default `1.0` = largest positive-weight magnitude; pass
+e.g. `--quantile 0.99`), and the reported mean/RMS are weight-computed
+from the same rows. A zero weight contributes nothing; a bad weight row is
+rejected and leaves no partial observation; a weighted calibration with no
+positive weight cannot be compiled. Run `calibrate` and `compare` on the
+same weighted JSONL (pass `--calibration` to compare) so the frozen weight
+evidence is checked against the comparison feed. Rows without weights keep
+the ordinary v1 results exactly.
+
+```sh
+quantforge calibrate fixtures/branch.json fixtures/agent_weighted_calibration.jsonl \
+  --quantile 0.9 -o out/weighted-calibration.qf
+quantforge compile fixtures/branch.json out/weighted-calibration.qf -o out/weighted-model.qf
+quantforge compare fixtures/branch.json out/weighted-model.qf \
+  fixtures/agent_weighted_calibration.jsonl --calibration out/weighted-calibration.qf \
+  -o out/weighted-report.qf
+```
+
 Use `--checkpoint --keep-open` to save a collecting snapshot after
 each accepted row. Use `--checkpoint --resume` with the next set of rows
 to append and freeze. Conflicting writers are rejected with the persisted generation. The caller

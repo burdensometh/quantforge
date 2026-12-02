@@ -99,10 +99,11 @@ def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sa
         recorded.check_coverage(graph, calibration, model)
     if execution is not None:
         execution.check_model(model)
-    inputs = tuple(sample.inputs for sample in samples)
+    sample_rows = tuple(samples)
+    inputs = tuple(sample.inputs for sample in sample_rows)
     limits = {layer.name: layer.limit for layer in recorded.layers if layer.limit is not None}
     coverage = calibration if recorded.coverage is not None else None
-    fresh = compare(graph, model, inputs, limits=limits, calibration=coverage)
+    fresh = compare(graph, model, sample_rows, limits=limits, calibration=coverage)
     differences = _Differences(max_differences)
     differences.compare("report.samples", recorded.samples, fresh.samples)
     differences.compare("report.passed", recorded.passed, fresh.passed)

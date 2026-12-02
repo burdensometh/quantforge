@@ -9,6 +9,7 @@ from typing import Any, BinaryIO, Iterator, Mapping
 
 from ..graph.contracts import content_digest, fail, fields, identifier, strict_loads
 from ..graph.tensor import Vector
+from .weights import WEIGHT_FIELD, parse_weight
 
 MAX_SAMPLE_BYTES = 8 * 1024 * 1024
 EMPTY_PREFIX = content_digest({"sample-prefix": 1})
@@ -19,12 +20,26 @@ class Sample:
     inputs: Any
     reference: str | None = None
     location: str = "sample"
+    #: Explicit non-negative integer row weight. ``None`` means an ordinary
+    #: v1 row without a weight; weighted streams resolve it to one.
+    weight: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.weight is not None:
+            parse_weight(self.weight, f"{self.location}.{WEIGHT_FIELD}")
 
     @classmethod
     def from_value(cls, value: Any, location: str = "sample") -> Sample:
-        if isinstance(value, dict) and "id" in value and isinstance(value["id"], str):
-            obj = fields(value, location, {"inputs", "id"})
-            return cls(obj["inputs"], identifier(obj["id"], f"{location}.id"), location)
+        if isinstance(value, dict):
+            if "id" in value and isinstance(value["id"], str):
+                obj = fields(value, location, {"inputs", "id"}, {WEIGHT_FIELD})
+                weight = (None if WEIGHT_FIELD not in obj
+                          else parse_weight(obj[WEIGHT_FIELD], f"{location}.{WEIGHT_FIELD}"))
+                return cls(obj["inputs"], identifier(obj["id"], f"{location}.id"), location, weight)
+            if WEIGHT_FIELD in value:
+                weight = parse_weight(value[WEIGHT_FIELD], f"{location}.{WEIGHT_FIELD}")
+                inputs = {key: entry for key, entry in value.items() if key != WEIGHT_FIELD}
+                return cls(inputs, None, location, weight)
         return cls(value, None, location)
 
 
@@ -32,8 +47,12 @@ def input_document(inputs: Mapping[str, Vector]) -> dict[str, list[float]]:
     return {name: list(values) for name, values in inputs.items()}
 
 
-def sample_digest(reference: str | None, inputs: Mapping[str, Vector]) -> str:
-    return content_digest({"id": reference, "inputs": input_document(inputs)})
+def sample_digest(reference: str | None, inputs: Mapping[str, Vector],
+                  weight: int | None = None) -> str:
+    document: dict[str, Any] = {"id": reference, "inputs": input_document(inputs)}
+    if weight is not None:
+        document[WEIGHT_FIELD] = weight
+    return content_digest(document)
 
 
 def extend_prefix(previous: str, current: str) -> str:

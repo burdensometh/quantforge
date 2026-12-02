@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Iterable
 
 from ..graph.contracts import fail, fields, finite, integer, member
+from .weights import validate_quantile
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +17,9 @@ class Range:
     low: float | None = None
     high: float | None = None
     zeros: int = 0
+    #: When set, the symmetric endpoints are a weighted absolute quantile
+    #: bound at this level rather than the observed min/max of raw values.
+    quantile: float | None = None
 
     @classmethod
     def observe(cls, values: Iterable[float]) -> Range:
@@ -33,6 +38,19 @@ class Range:
             zeros += int(value == 0)
             count += 1
         return cls(count, low, high, zeros)
+
+    @classmethod
+    def quantile_bound(cls, magnitude: float, *, count: int, zeros: int,
+                       quantile: float) -> Range:
+        """Build the symmetric ``[-magnitude, +magnitude]`` activation range."""
+        level = validate_quantile(quantile, "range.quantile")
+        endpoint = finite(magnitude, "range.quantile-magnitude")
+        if endpoint < 0:
+            fail("quantile", "range", "weighted quantile magnitude must be non-negative")
+        if not math.isfinite(endpoint):
+            fail("quantile", "range", "weighted quantile magnitude must be finite")
+        bound = 0.0 if endpoint == 0 else endpoint
+        return cls(count, -bound if bound > 0 else 0.0, bound, zeros, level)
 
     @property
     def empty(self) -> bool:
@@ -62,21 +80,41 @@ class Range:
         return self.low is not None and self.high is not None and self.low <= value <= self.high
 
     def to_dict(self) -> dict[str, Any]:
-        return {"count": self.count, "min": self.low, "max": self.high, "zeros": self.zeros}
+        result: dict[str, Any] = {
+            "count": self.count,
+            "min": self.low,
+            "max": self.high,
+            "zeros": self.zeros,
+        }
+        if self.quantile is not None:
+            result["quantile"] = self.quantile
+        return result
 
     @classmethod
     def from_dict(cls, value: Any, location: str) -> Range:
-        obj = fields(value, location, {"count", "min", "max", "zeros"})
+        obj = fields(value, location, {"count", "min", "max", "zeros"}, {"quantile"})
         count = integer(obj["count"], member(location, "count"), minimum=0)
         zeros = integer(obj["zeros"], member(location, "zeros"), minimum=0, maximum=count)
+        quantile = None
+        if "quantile" in obj and obj["quantile"] is not None:
+            quantile = validate_quantile(obj["quantile"], member(location, "quantile"))
         if count == 0:
             if obj["min"] is not None or obj["max"] is not None:
                 fail("range", location, "empty range must have null endpoints")
+            if quantile is not None:
+                fail("range", location, "quantile range must contain observations")
             return cls()
         low = finite(obj["min"], member(location, "min"))
         high = finite(obj["max"], member(location, "max"))
         if low > high:
             fail("range", location, "minimum exceeds maximum")
+        if quantile is not None:
+            # Quantile bounds are symmetric activation limits derived from
+            # weighted absolute values; the raw zero tally is informational
+            # and the endpoints need not match every observed extreme.
+            if low > 0.0 or high < 0.0:
+                fail("range", location, "quantile activation bound must span zero")
+            return cls(count, low, high, zeros, quantile)
         if zeros and not low <= 0 <= high:
             fail("range", location, "zero observations contradict endpoints")
         if (low == 0 or high == 0) and zeros == 0:

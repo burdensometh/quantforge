@@ -9,6 +9,7 @@ from typing import Any
 
 from ..calibrate import Calibration
 from ..calibrate.coverage import Coverage, project
+from ..calibrate.weights import validate_quantile
 from ..graph.contracts import array, boolean, content_digest, digest_text, fail
 from ..graph.contracts import fields, finite, identifier, integer, member, unique
 from ..graph.model import Graph
@@ -20,6 +21,39 @@ from ..quant import IntModel
 from .metrics import ErrorStats
 
 REPORT = "quantforge.comparison"
+
+
+@dataclass(frozen=True, slots=True)
+class ReportWeighting:
+    """Weight evidence for a comparison stream.
+
+    ``quantile`` is the calibration level when the report was produced against
+    a weighted frozen calibration; it is ``None`` for a feed that merely
+    carries weights without a weighted calibration.
+    """
+
+    quantile: float | None
+    total_weight: int
+    rows: int
+    weight_prefix: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "quantile": self.quantile,
+            "total_weight": self.total_weight,
+            "rows": self.rows,
+            "weight_prefix": self.weight_prefix,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any, location: str) -> ReportWeighting:
+        obj = fields(value, location, {"quantile", "total_weight", "rows", "weight_prefix"})
+        quantile = None if obj["quantile"] is None else validate_quantile(
+            obj["quantile"], member(location, "quantile"))
+        total_weight = integer(obj["total_weight"], member(location, "total_weight"), minimum=0)
+        rows = integer(obj["rows"], member(location, "rows"), minimum=0)
+        weight_prefix = digest_text(obj["weight_prefix"], member(location, "weight_prefix"))
+        return cls(quantile, total_weight, rows, weight_prefix)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +93,6 @@ class LayerReport:
         expected = limit is not None and errors.maximum is not None and errors.maximum > limit
         if violated != expected:
             fail("limit", location, "violation flag disagrees with measured maximum and limit")
-        if errors.values != saturation.values:
-            fail("coverage", location, "error and saturation denominators differ")
         return cls(name, size, output, errors, saturation, limit, violated)
 
 
@@ -71,6 +103,7 @@ class Report:
     samples: int
     layers: tuple[LayerReport, ...]
     coverage: tuple[Coverage, ...] | None
+    weighting: ReportWeighting | None = None
 
     @property
     def digest(self) -> str:
@@ -78,14 +111,16 @@ class Report:
 
     @property
     def passed(self) -> bool:
-        return self.samples > 0 and all(not layer.violated for layer in self.layers)
+        return (self.samples > 0
+                and (self.weighting is None or self.weighting.total_weight > 0)
+                and all(not layer.violated for layer in self.layers))
 
     @property
     def violations(self) -> tuple[str, ...]:
         return tuple(layer.name for layer in self.layers if layer.violated)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document: dict[str, Any] = {
             "graph_digest": self.graph_digest,
             "model_digest": self.model_digest,
             "samples": self.samples,
@@ -93,12 +128,15 @@ class Report:
             "layers": [layer.to_dict() for layer in self.layers],
             "coverage": None if self.coverage is None else [item.to_dict() for item in self.coverage],
         }
+        if self.weighting is not None:
+            document["weighting"] = self.weighting.to_dict()
+        return document
 
     @classmethod
     def from_dict(cls, value: Any) -> Report:
         location = "comparison"
         obj = fields(value, location, {"graph_digest", "model_digest", "samples", "passed",
-                                       "layers", "coverage"})
+                                       "layers", "coverage"}, {"weighting"})
         graph = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         model = digest_text(obj["model_digest"], member(location, "model_digest"))
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
@@ -107,8 +145,28 @@ class Report:
         layers = tuple(LayerReport.from_dict(entry, member(layers_path, index))
                        for index, entry in enumerate(raw_layers))
         unique(tuple(layer.name for layer in layers), layers_path)
-        if any(layer.errors.values != layer.width * samples for layer in layers):
-            fail("coverage", layers_path, "layer denominator disagrees with report samples")
+        weighting = None
+        if obj.get("weighting") is not None:
+            weighting = ReportWeighting.from_dict(obj["weighting"], member(location, "weighting"))
+            if weighting.rows != samples:
+                fail("coverage", member(location, "weighting"),
+                     "weighting row count disagrees with report samples")
+        if weighting is None:
+            for layer in layers:
+                if layer.errors.values != layer.width * samples:
+                    fail("coverage", layers_path, "layer denominator disagrees with report samples")
+                if layer.errors.values != layer.saturation.values:
+                    fail("coverage", layers_path,
+                         "error and saturation denominators differ")
+        else:
+            for layer in layers:
+                if layer.saturation.values != layer.width * samples:
+                    fail("coverage", layers_path,
+                         "saturation denominator disagrees with report samples")
+                expected_weighted = layer.width * weighting.total_weight
+                if layer.errors.values != expected_weighted:
+                    fail("coverage", layers_path,
+                         "weighted error denominator disagrees with sample weights")
         if not any(layer.output for layer in layers):
             fail("coverage", layers_path, "report has no output signal")
         coverage = None
@@ -122,7 +180,7 @@ class Report:
                     fail("coverage", coverage_path, "comparison and calibration signal layouts differ")
             if len({entry.samples for entry in coverage}) != 1:
                 fail("coverage", coverage_path, "calibration row counts differ")
-        result = cls(graph, model, samples, layers, coverage)
+        result = cls(graph, model, samples, layers, coverage, weighting)
         if boolean(obj["passed"], member(location, "passed")) != result.passed:
             fail("verdict", location, "pass flag disagrees with report evidence")
         return result

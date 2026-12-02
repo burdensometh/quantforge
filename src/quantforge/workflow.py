@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .calibrate import Calibration, CalibrationSession, read_samples
+from .calibrate.weights import validate_quantile
 from .compare import Report, compare, load_report, save_report
 from .compare.analyze import IntegerAudit, audit_integer, check_pair
 from .graph.contracts import fail
@@ -30,17 +31,19 @@ def _different_paths(inputs: tuple[str | Path, ...], output: str | Path) -> None
 
 def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str | Path, *,
                    checkpoint: bool = False, resume: bool = False,
-                   keep_open: bool = False) -> Calibration:
+                   keep_open: bool = False, quantile: float | None = None) -> Calibration:
     _different_paths((graph_path, samples_path), output)
     if resume and not checkpoint:
         fail("argument", "calibrate", "resume requires a checkpoint")
     if keep_open and not checkpoint:
         fail("argument", "calibrate", "keep-open requires a checkpoint")
+    if quantile is not None:
+        validate_quantile(quantile, "calibrate.quantile")
     graph = load_graph(graph_path)
     if checkpoint:
-        session = open_checkpoint(output, graph, resume=resume)
+        session = open_checkpoint(output, graph, resume=resume, quantile=quantile)
     else:
-        session = CalibrationSession(graph)
+        session = CalibrationSession(graph, quantile=quantile)
     session.observe_all(read_samples(samples_path))
     state = session.state if keep_open else session.freeze()
     if not checkpoint:
@@ -82,7 +85,7 @@ def compare_file(graph_path: str | Path, model_path: str | Path, sample_path: st
     graph = load_graph(graph_path)
     model = load_model(model_path)
     calibration = None if calibration_path is None else load_calibration(calibration_path, graph)
-    report = compare(graph, model, (sample.inputs for sample in read_samples(sample_path)),
+    report = compare(graph, model, read_samples(sample_path),
                      limits=limits, calibration=calibration)
     if output is not None:
         save_report(output, report)

@@ -53,7 +53,8 @@ def load_calibration(path: str | Path, graph: Graph | None = None) -> Calibratio
 
 
 def open_checkpoint(path: str | Path, graph: Graph, *,
-                    resume: bool = False, hook: WriteHook | None = None) -> CalibrationSession:
+                    resume: bool = False, hook: WriteHook | None = None,
+                    quantile: float | None = None) -> CalibrationSession:
     target = Path(path).resolve()
     with locked_target(target):
         if resume:
@@ -77,4 +78,4 @@ def open_checkpoint(path: str | Path, graph: Graph, *,
                 fail("checkpoint-changed", str(target), "reopen before writing more samples")
             generation = save_calibration(target, next_state, hook=hook)
 
-    return CalibrationSession(graph, state, commit=commit)
+    return CalibrationSession(graph, state, commit=commit, quantile=quantile)

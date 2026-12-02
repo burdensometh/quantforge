@@ -139,7 +139,7 @@ def review_ranges(graph: Graph, calibration: Calibration, rows: Iterable[Sample]
     for ordinal, sample in enumerate(rows, 1):
         evaluated = evaluate(graph, sample.inputs)
         inputs = {port.name: evaluated.signals[port.name] for port in graph.inputs}
-        prefix = extend_prefix(prefix, sample_digest(sample.reference, inputs))
+        prefix = extend_prefix(prefix, sample_digest(sample.reference, inputs, sample.weight))
         for name, probe in probes.items():
             probe.enter(evaluated.signals[name], ordinal, sample)
         samples += 1
