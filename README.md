@@ -12,6 +12,8 @@ python3 -m pip install --no-build-isolation .
 mkdir -p out
 quantforge calibrate fixtures/branch.json fixtures/calibration.jsonl -o out/calibration.qf
 quantforge compile fixtures/branch.json out/calibration.qf -o out/model.qf
+quantforge compile fixtures/branch.json out/calibration.qf -o out/fallback.qf \
+  --fallback-from out/report.qf
 quantforge run out/model.qf fixtures/evaluation.jsonl -o out/execution.qf
 quantforge compare fixtures/branch.json out/model.qf fixtures/evaluation.jsonl \
   --calibration out/calibration.qf -o out/report.qf
@@ -40,6 +42,22 @@ to append and freeze. Conflicting writers are rejected with the persisted genera
 selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.
+
+Some Dense layers can exceed an absolute error limit even though the
+integer package is valid. Compile with `--fallback LAYER` (repeatable) to
+keep one or more Dense layers in floating point, or with
+`--fallback-from REPORT` to reuse a comparison report measured on the
+plain candidate integer model. Only Dense layers whose maximum absolute
+error exceeds their own limit are selected; violations on non-Dense
+signals are left untouched. A fallback layer dequantizes its integer
+input with the compiled input scale, evaluates the original floating
+weights and bias, then rounds once at its compiled integer output scale
+and saturates. Downstream integer edges keep their compiled contracts.
+The model stores the original coefficients, so reopening it runs the same
+path, and the comparison report lists the layers that actually ran in
+floating point. A model compiled without fallback keeps the original
+bytes and outputs of the pure integer package. `check-chain --recompile`
+rebuilds the stored fallback selection.
 
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core

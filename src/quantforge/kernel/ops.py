@@ -63,9 +63,35 @@ def _dense_raw(step: Step, inputs: IntVector) -> IntVector:
     )
 
 
+def _fallback_raw(step: Step, inputs: IntVector) -> IntVector:
+    """Evaluate one Dense layer from dequantized integer inputs and source weights.
+
+    Each integer input code becomes its binary64 dequantized value. The
+    accumulator sums the exact binary64 operands in physical units. The
+    result is requantized once at the layer's compiled integer output scale
+    before saturation.
+    """
+    params = step.node.dense
+    assert params is not None
+    fallback = params.fallback
+    path = step.float_path
+    assert fallback is not None and path is not None
+    target = exact_float(path.output_scale)
+    physical = tuple(exact_float(value * path.input_scale) for value in inputs)
+    rows = []
+    for coefficients, bias in zip(fallback.weights, fallback.bias, strict=True):
+        accumulator = exact_float(bias)
+        for value, coefficient in zip(physical, coefficients, strict=True):
+            accumulator += value * exact_float(coefficient)
+        rows.append(snap(accumulator / target))
+    return tuple(rows)
+
+
 def apply(step: Step, inputs: tuple[IntVector, ...]) -> tuple[IntVector, Saturation]:
     op = step.node.op
     if op == "dense":
+        if step.float_path is not None:
+            return bound(_fallback_raw(step, inputs[0]))
         return bound(_dense_raw(step, inputs[0]))
     if op == "relu":
         ratio = step.ratios[0]

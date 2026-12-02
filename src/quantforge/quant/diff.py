@@ -52,6 +52,8 @@ class DenseDelta:
     previous_shape: tuple[int, int]
     current_shape: tuple[int, int]
     channels: tuple[ChannelDelta, ...]
+    previous_fallback: bool = False
+    current_fallback: bool = False
 
     @property
     def aligned(self) -> bool:
@@ -64,6 +66,8 @@ class DenseDelta:
             "previous_shape": list(self.previous_shape),
             "current_shape": list(self.current_shape),
             "aligned": self.aligned,
+            "previous_fallback": self.previous_fallback,
+            "current_fallback": self.current_fallback,
             "channels": [item.to_dict() for item in self.channels],
         }
 
@@ -94,7 +98,8 @@ def _dense_delta(previous: DenseParameters, current: DenseParameters) -> DenseDe
             count, largest, first = _code_delta(left, right)
             rows.append(ChannelDelta(index, old_scale, new_scale, old_bias, new_bias,
                                      count, largest, first))
-    return DenseDelta(previous.source_axis, current.source_axis, old_shape, new_shape, tuple(rows))
+    return DenseDelta(previous.source_axis, current.source_axis, old_shape, new_shape, tuple(rows),
+                      previous.fallback is not None, current.fallback is not None)
 
 
 @dataclass(frozen=True, slots=True)

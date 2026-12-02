@@ -32,6 +32,7 @@ class DenseWitness:
     weight_scale: float
     bias: int
     dot: int
+    float_fallback: bool = False
 
     @property
     def accumulator(self) -> int:
@@ -47,6 +48,7 @@ class DenseWitness:
             "bias": self.bias,
             "dot": self.dot,
             "accumulator": self.accumulator,
+            "float_fallback": self.float_fallback,
         }
 
 
@@ -125,7 +127,8 @@ def _diagnose_dense(model: IntModel, node: IntNode, index: int,
     source = node.inputs[0]
     dot = sum(code * coeff for code, coeff in zip(inputs, params.weights[index], strict=True))
     return DenseWitness(source, len(inputs), params.source_axis, model.scales[source],
-                        params.weight_scales[index], params.bias[index], dot)
+                        params.weight_scales[index], params.bias[index], dot,
+                        params.fallback is not None)
 
 
 def explain(model: IntModel, inputs: Any, targets: dict[str, tuple[int, ...]] | None = None, *,

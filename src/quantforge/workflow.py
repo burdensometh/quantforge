@@ -9,7 +9,7 @@ from typing import Any
 
 from .calibrate import Calibration, CalibrationSession, read_samples
 from .compare import Report, compare, load_report, save_report
-from .compare.analyze import IntegerAudit, audit_integer, check_pair
+from .compare.analyze import IntegerAudit, audit_integer, check_pair, select_fallback
 from .graph.contracts import fail
 from .graph.model import Graph
 from .kernel import Runner
@@ -49,13 +49,32 @@ def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str
 
 
 def compile_file(graph_path: str | Path, calibration_path: str | Path,
-                 output: str | Path) -> Compilation:
-    _different_paths((graph_path, calibration_path), output)
+                 output: str | Path, *, fallback: tuple[str, ...] | None = None,
+                 fallback_report: str | Path | None = None) -> Compilation:
+    inputs = (graph_path, calibration_path)
+    if fallback_report is not None:
+        inputs += (fallback_report,)
+    _different_paths(inputs, output)
     graph = load_graph(graph_path)
     calibration = load_calibration(calibration_path)
-    compilation = compile_model(graph, calibration)
+    chosen = fallback
+    if chosen is None and fallback_report is not None:
+        chosen = _select_from_report(graph, calibration, fallback_report)
+    elif chosen is not None and fallback_report is not None:
+        fail("argument", "compile", "--fallback and --fallback-from are exclusive")
+    compilation = compile_model(graph, calibration, fallback=chosen)
     save_model(output, compilation.model)
     return compilation
+
+
+def _select_from_report(graph: Graph, calibration: Calibration,
+                        report_path: str | Path) -> tuple[str, ...]:
+    """Pick fallback layers from evaluation results measured on the plain candidate."""
+    candidate = compile_model(graph, calibration).model
+    report = load_report(report_path, candidate)
+    if report.graph_digest != graph.digest:
+        fail("graph-identity", "compile.fallback", "evaluation results belong to another graph")
+    return select_fallback(graph, candidate, report)
 
 
 def execute_file(model_path: str | Path, samples_path: str | Path, output: str | Path | None,
@@ -135,7 +154,9 @@ def check_chain(graph_path: str | Path, model_path: str | Path, *,
     if recompile:
         if calibration is None:
             fail("argument", "chain", "recompile requires frozen calibration")
-        rebuilt = compile_model(graph, calibration).model
+        stored_fallback = tuple(node.name for node in model.nodes
+                                if node.dense is not None and node.dense.fallback is not None)
+        rebuilt = compile_model(graph, calibration, fallback=stored_fallback).model
         if rebuilt.digest != model.digest:
             fail("rebuild", "chain", "recompiled model differs from stored model")
     if report_path is not None:

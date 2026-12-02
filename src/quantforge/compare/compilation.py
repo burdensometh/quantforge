@@ -123,5 +123,16 @@ def audit_compilation(graph: Graph, frozen: Calibration, executable: IntModel, *
             audit.check(f"{location}.bias", reference_bias, params.bias[channel])
             for index, (wanted, stored) in enumerate(zip(weights, params.weights[channel], strict=True)):
                 audit.check(f"{location}.codes[{index}]", _code(wanted, scale), stored)
+        if params.fallback is not None:
+            audit.check(f"nodes.{name}.fallback.source_axis", axis, params.source_axis)
+            for channel in range(source.output_width):
+                location = f"nodes.{name}.fallback.channels[{channel}]"
+                weights = tuple(source.coefficient(channel, pos)
+                                for pos in range(source.input_width))
+                audit.check(f"{location}.bias", node.bias[channel],
+                            params.fallback.bias[channel])
+                for index, (wanted, stored) in enumerate(
+                        zip(weights, params.fallback.weights[channel], strict=True)):
+                    audit.check(f"{location}.weights[{index}]", wanted, stored)
     return CompilationAudit(executable.digest, frozen.digest, audit.checked, audit.mismatches,
                             tuple(audit.examples))

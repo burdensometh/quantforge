@@ -102,3 +102,68 @@ class QuantizationTests(unittest.TestCase):
         self.assertEqual(batch.samples, 0)
         self.assertTrue(all(not item.values for item in batch.saturation.values()))
         self.assertFalse(audit_integer(self.compiled.model, ()).passed)
+
+
+class FallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.graph = load_graph(FIXTURES / "branch.json")
+        session = CalibrationSession(cls.graph)
+        session.observe_all(read_samples(FIXTURES / "calibration.jsonl"))
+        cls.stats = session.freeze()
+        cls.plain = compile_model(cls.graph, cls.stats).model
+        cls.fallback = compile_model(cls.graph, cls.stats, fallback=("left", "right")).model
+
+    def test_plain_package_is_unchanged(self):
+        self.assertEqual(self.plain.digest, "2c668a8cec0277f74ef47fe9eb6909f670431ed04a93ef45460d088f00e967c1")
+        self.assertNotIn("fallback", self.plain.to_dict()["nodes"][0]["dense"])
+        self.assertIsNone(self.plain.node("left").dense.fallback)
+
+    def test_fallback_store_round_trip_and_original_weights(self):
+        rebuilt = IntModel.from_dict(self.fallback.to_dict())
+        self.assertEqual(rebuilt.digest, self.fallback.digest)
+        stored = rebuilt.node("left").dense.fallback
+        self.assertEqual(stored.weights, self.graph.nodes[0].weights.channels())
+        self.assertEqual(stored.bias, self.graph.nodes[0].bias)
+        self.assertIsNone(rebuilt.node("positive").dense)
+
+    def test_fallback_execution_matches_integer_reference(self):
+        rng = random.Random(11)
+        rows = [{"features": [rng.uniform(-20, 20) for _ in range(3)],
+                 "residual": [rng.uniform(-20, 20) for _ in range(2)]} for _ in range(16)]
+        self.assertTrue(audit_integer(self.fallback, rows).passed)
+        code = Runner(self.fallback)
+        for row in rows[:4]:
+            actual = code.run(row, trace=True)
+            reference = integer_reference(self.fallback, row)
+            for name in self.fallback.signal_names:
+                self.assertEqual(actual.trace[name], reference[name].codes)
+
+    def test_fallback_requantizes_at_compiled_output_scale(self):
+        from fractions import Fraction
+        from quantforge.kernel.ops import apply
+        from quantforge.quant import prepare
+        from quantforge.quant.numeric import exact_float, nearest_even
+        step = next(step for step in prepare(self.fallback).steps if step.node.name == "left")
+        codes, events = apply(step, ((1, 2, 3),))
+        params = step.node.dense
+        unit = self.fallback.scales["features"]
+        accumulator = exact_float(params.fallback.bias[0])
+        for code, coefficient in zip((1, 2, 3), params.fallback.weights[0], strict=True):
+            accumulator += exact_float(code * unit) * exact_float(coefficient)
+        target = exact_float(self.fallback.scales["left"])
+        expected = max(-127, min(127, nearest_even(
+            (accumulator / target).numerator, (accumulator / target).denominator)))
+        self.assertEqual(codes[0], expected)
+        self.assertEqual(events.values, 2)
+
+    def test_compile_rejects_bad_fallback_names(self):
+        for name, code in (("positive", "unsupported"), ("absent", "reference"),
+                           ("left", "duplicate")):
+            names = ("left", "left") if name == "left" else (name,)
+            with self.subTest(name=name), self.assertRaisesRegex(QuantForgeError, code):
+                compile_model(self.graph, self.stats, fallback=names)
+
+
+def _fallback_none(model):
+    return model.node("positive").dense.fallback

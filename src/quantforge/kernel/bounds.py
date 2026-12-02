@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Mapping
 
 from ..graph.contracts import fail
 from ..quant import IntModel, prepare
-from ..quant.numeric import QMAX, QMIN, clip
+from ..quant.numeric import QMAX, QMIN, clip, exact_float, snap
 from ..quant.plan import Step
 
 
@@ -100,6 +101,8 @@ def _cast(channel: int, raw: Interval, accumulator: Interval | None = None) -> C
 def _dense(step: Step, inputs: tuple[Interval, ...]) -> tuple[ChannelBound, ...]:
     params = step.node.dense
     assert params is not None
+    if params.fallback is not None:
+        return _fallback_dense(step, inputs)
     bounds = []
     for index, (row, bias, ratio) in enumerate(zip(params.weights, params.bias, step.ratios, strict=True)):
         lower = bias
@@ -111,6 +114,28 @@ def _dense(step: Step, inputs: tuple[Interval, ...]) -> tuple[ChannelBound, ...]
         accumulator = Interval(lower, upper)
         rounded = Interval(ratio.round(lower), ratio.round(upper))
         bounds.append(_cast(index, rounded, accumulator))
+    return tuple(bounds)
+
+
+def _fallback_dense(step: Step, inputs: tuple[Interval, ...]) -> tuple[ChannelBound, ...]:
+    """Conservative real-valued bounds for a layer evaluated in floating point."""
+    params = step.node.dense
+    fallback = params.fallback
+    path = step.float_path
+    assert fallback is not None and path is not None
+    unit = path.input_scale
+    target = exact_float(path.output_scale)
+    bounds = []
+    for index, (coefficients, bias) in enumerate(zip(fallback.weights, fallback.bias, strict=True)):
+        lower = Fraction(bias)
+        upper = Fraction(bias)
+        for item, coefficient in zip(inputs, coefficients, strict=True):
+            first = exact_float(item.low * unit) * Fraction(coefficient)
+            second = exact_float(item.high * unit) * Fraction(coefficient)
+            lower += min(first, second)
+            upper += max(first, second)
+        rounded = Interval(snap(lower / target), snap(upper / target))
+        bounds.append(_cast(index, rounded))
     return tuple(bounds)
 
 

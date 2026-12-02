@@ -21,9 +21,10 @@ class NodeWork:
     max_abs_bias: int
     accumulator_bound: int | None
     conversions: int
+    fallback: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "id": self.name,
             "op": self.operation,
             "input_widths": list(self.input_widths),
@@ -33,6 +34,9 @@ class NodeWork:
             "accumulator_bound": self.accumulator_bound,
             "conversions": self.conversions,
         }
+        if self.fallback:
+            result["float_fallback"] = True
+        return result
 
 
 def work(model: IntModel) -> tuple[NodeWork, ...]:
@@ -44,18 +48,22 @@ def work(model: IntModel) -> tuple[NodeWork, ...]:
         coefficients = 0
         max_abs_bias = 0
         accumulator_bound = None
+        fallback = False
         if node.dense is not None:
             parameters = node.dense
             coefficients = node.width * incoming[0]
             max_abs_bias = max(abs(value) for value in parameters.bias)
             if any(value < BIAS_MIN or value > BIAS_MAX for value in parameters.bias):
                 fail("bias", f"work.{node.name}", "bias falls outside the v1 encoding")
-            accumulator_bound = max(
-                abs(bias) + QMAX * sum(abs(weight) for weight in row)
-                for row, bias in zip(parameters.weights, parameters.bias, strict=True)
-            )
+            fallback = parameters.fallback is not None
+            if not fallback:
+                accumulator_bound = max(
+                    abs(bias) + QMAX * sum(abs(weight) for weight in row)
+                    for row, bias in zip(parameters.weights, parameters.bias, strict=True)
+                )
         projections.append(NodeWork(node.name, node.op, incoming, node.width,
-                                    coefficients, max_abs_bias, accumulator_bound, node.width))
+                                    coefficients, max_abs_bias, accumulator_bound, node.width,
+                                    fallback))
     return tuple(projections)
 
 

@@ -90,14 +90,24 @@ def _integer_codes(units: list[Fraction], scale: Fraction) -> RefSignal:
     return RefSignal(tuple(values), below, above)
 
 
-def _scaled_node(node: IntNode, source: Mapping[str, RefSignal],
-                 scales: dict[str, Fraction]) -> list[Fraction]:
+def _scaled_node(node: IntNode, source: Mapping[str, RefSignal], scales: dict[str, Fraction],
+                 units: dict[str, float]) -> list[Fraction]:
     first_ref = node.inputs[0]
     first = source[first_ref].codes
     first_scale = scales[first_ref]
     if node.op == "dense":
         params = node.dense
         assert params is not None
+        if params.fallback is not None:
+            dequantized = [Fraction(units[first_ref] * code) for code in first]
+            physical = []
+            for coefficients, bias in zip(params.fallback.weights, params.fallback.bias,
+                                          strict=True):
+                accumulator = Fraction(bias)
+                for value, coefficient in zip(dequantized, coefficients, strict=True):
+                    accumulator += value * Fraction(coefficient)
+                physical.append(accumulator)
+            return physical
         physical = []
         for channel_number, coefficients in enumerate(params.weights):
             accumulator = params.bias[channel_number]
@@ -125,6 +135,7 @@ def _scaled_node(node: IntNode, source: Mapping[str, RefSignal],
 
 def integer_reference(model: IntModel, inputs: Any, *, codes: bool = False) -> Mapping[str, RefSignal]:
     scales = {name: Fraction(scale) for name, scale in model.scales.items()}
+    units = dict(model.scales)
     signals = {}
     if codes:
         if isinstance(inputs, (list, tuple)) and len(model.inputs) == 1:
@@ -142,5 +153,6 @@ def integer_reference(model: IntModel, inputs: Any, *, codes: bool = False) -> M
         for name, values in bind_inputs(model.inputs, inputs).items():
             signals[name] = _integer_codes([Fraction(value) for value in values], scales[name])
     for node in model.nodes:
-        signals[node.name] = _integer_codes(_scaled_node(node, signals, scales), scales[node.name])
+        signals[node.name] = _integer_codes(_scaled_node(node, signals, scales, units),
+                                            scales[node.name])
     return MappingProxyType(signals)

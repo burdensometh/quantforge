@@ -71,6 +71,7 @@ class Replay:
 def _metrics(expected: LayerReport, actual: LayerReport, differences: _Differences) -> None:
     path = f"report.{expected.name}"
     differences.compare(f"{path}.violated", expected.violated, actual.violated)
+    differences.compare(f"{path}.fallback", expected.fallback, actual.fallback)
     differences.mapping(f"{path}.error", expected.errors.to_dict(), actual.errors.to_dict())
     differences.mapping(f"{path}.saturation", expected.saturation.to_dict(), actual.saturation.to_dict())
 

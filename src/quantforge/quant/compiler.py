@@ -9,7 +9,7 @@ from typing import Any
 from ..calibrate import Calibration
 from ..graph.contracts import fail
 from ..graph.model import Graph, Node
-from .model import DenseParameters, IntModel, IntNode
+from .model import DenseParameters, FallbackParameters, IntModel, IntNode
 from .numeric import ROUNDING, SCHEME, bias_code, choose_scale, encoding
 
 
@@ -19,14 +19,18 @@ class CompileFacts:
     dense_nodes: int
     coefficients: int
     constant_signals: tuple[str, ...]
+    float_fallback: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "nodes": self.nodes,
             "dense_nodes": self.dense_nodes,
             "coefficients": self.coefficients,
             "constant_signals": list(self.constant_signals),
         }
+        if self.float_fallback:
+            result["float_fallback"] = list(self.float_fallback)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +39,8 @@ class Compilation:
     facts: CompileFacts
 
 
-def compile_dense(node: Node, calibration: Calibration, input_scale: float) -> DenseParameters:
+def compile_dense(node: Node, calibration: Calibration, input_scale: float, *,
+                  fallback: bool = False) -> DenseParameters:
     weights = node.weights
     assert weights is not None
     observed = calibration.weights[node.name]
@@ -51,11 +56,16 @@ def compile_dense(node: Node, calibration: Calibration, input_scale: float) -> D
         scales.append(scale)
         encoded.append(tuple(encoding(value, scale) for value in row))
         biases.append(bias_code(bias, input_scale, scale, f"{prefix}.bias"))
-    return DenseParameters(observed.axis, tuple(scales), tuple(encoded), tuple(biases))
+    source = None
+    if fallback:
+        source = FallbackParameters(input_rows, node.bias)
+    return DenseParameters(observed.axis, tuple(scales), tuple(encoded), tuple(biases), source)
 
 
-def compile_model(graph: Graph, calibration: Calibration) -> Compilation:
+def compile_model(graph: Graph, calibration: Calibration, *,
+                  fallback: tuple[str, ...] | None = None) -> Compilation:
     calibration.require_frozen(graph)
+    chosen = _validate_fallback(graph, fallback)
     scales = {}
     constants = []
     for name in graph.signal_names:
@@ -72,7 +82,8 @@ def compile_model(graph: Graph, calibration: Calibration) -> Compilation:
     for node in graph.nodes:
         params = None
         if node.weights is not None:
-            params = compile_dense(node, calibration, scales[node.inputs[0]])
+            params = compile_dense(node, calibration, scales[node.inputs[0]],
+                                   fallback=node.name in chosen)
             dense_count += 1
             count += node.weights.input_width * node.weights.output_width
         nodes.append(IntNode(node.name, node.op, node.inputs, graph.widths[node.name], params))
@@ -88,4 +99,26 @@ def compile_model(graph: Graph, calibration: Calibration) -> Compilation:
         "scales": scales,
     }
     model = IntModel.from_dict(payload)
-    return Compilation(model, CompileFacts(len(nodes), dense_count, count, tuple(constants)))
+    return Compilation(model, CompileFacts(len(nodes), dense_count, count, tuple(constants),
+                                          chosen))
+
+
+def _validate_fallback(graph: Graph, fallback: tuple[str, ...] | None) -> tuple[str, ...]:
+    if fallback is None:
+        return ()
+    if isinstance(fallback, str):
+        fail("type", "compile.fallback", "expected a sequence of Dense node names")
+    names = tuple(fallback)
+    for name in names:
+        if not isinstance(name, str) or not name:
+            fail("type", "compile.fallback", "expected a nonempty node name")
+    if len(set(names)) != len(names):
+        fail("duplicate", "compile.fallback", "fallback layers must be unique")
+    by_name = {node.name: node for node in graph.nodes}
+    for name in names:
+        node = by_name.get(name)
+        if node is None:
+            fail("reference", "compile.fallback", f"unknown node {name}")
+        if node.op != "dense":
+            fail("unsupported", "compile.fallback", f"{name} is not a Dense layer")
+    return names

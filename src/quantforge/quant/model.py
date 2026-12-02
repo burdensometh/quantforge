@@ -10,8 +10,35 @@ from typing import Any, Mapping
 from ..graph.contracts import array, content_digest, digest_text, enum_text, fail
 from ..graph.contracts import exact_keys, fields, identifier, integer, member, string, unique
 from ..graph.model import MAX_SIGNALS, OPS, Port, validate_arity
-from ..graph.tensor import IntVector, MAX_WEIGHT_ELEMENTS, width
+from ..graph.tensor import IntVector, MAX_WEIGHT_ELEMENTS, Vector, vector, width
 from .numeric import BIAS_MAX, BIAS_MIN, QMAX, QMIN, ROUNDING, SCHEME, scale_value
+
+
+@dataclass(frozen=True, slots=True)
+class FallbackParameters:
+    """Original source weights used when one Dense layer runs in floating point."""
+
+    weights: tuple[Vector, ...]
+    bias: Vector
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "weights": [list(row) for row in self.weights],
+            "bias": list(self.bias),
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any, location: str, input_width: int,
+                  output_width: int) -> FallbackParameters:
+        obj = fields(value, location, {"weights", "bias"})
+        if input_width * output_width > MAX_WEIGHT_ELEMENTS:
+            fail("capacity", location, "fallback coefficient table exceeds limit")
+        weight_path = member(location, "weights")
+        raw_weights = array(obj["weights"], weight_path, length=output_width)
+        weights = tuple(vector(row, input_width, member(weight_path, idx))
+                        for idx, row in enumerate(raw_weights))
+        bias = vector(obj["bias"], output_width, member(location, "bias"))
+        return cls(weights, bias)
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,19 +47,24 @@ class DenseParameters:
     weight_scales: tuple[float, ...]
     weights: tuple[IntVector, ...]
     bias: IntVector
+    fallback: FallbackParameters | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "source_axis": self.source_axis,
             "weight_scales": list(self.weight_scales),
             "weights": [list(row) for row in self.weights],
             "bias": list(self.bias),
         }
+        if self.fallback is not None:
+            result["fallback"] = self.fallback.to_dict()
+        return result
 
     @classmethod
     def from_dict(cls, value: Any, location: str, input_width: int,
                   output_width: int) -> DenseParameters:
-        obj = fields(value, location, {"source_axis", "weight_scales", "weights", "bias"})
+        obj = fields(value, location, {"source_axis", "weight_scales", "weights", "bias"},
+                     {"fallback"})
         axis = integer(obj["source_axis"], member(location, "source_axis"), minimum=0, maximum=1)
         if input_width * output_width > MAX_WEIGHT_ELEMENTS:
             fail("capacity", location, "dense coefficient table exceeds limit")
@@ -47,7 +79,11 @@ class DenseParameters:
             for idx, row in enumerate(raw_weights)
         )
         bias = read_codes(obj["bias"], member(location, "bias"), output_width, BIAS_MIN, BIAS_MAX)
-        return cls(axis, scales, weights, bias)
+        fallback = None
+        if "fallback" in obj:
+            fallback = FallbackParameters.from_dict(
+                obj["fallback"], member(location, "fallback"), input_width, output_width)
+        return cls(axis, scales, weights, bias, fallback)
 
 
 def read_codes(value: Any, location: str, size: int, low: int, high: int) -> IntVector:

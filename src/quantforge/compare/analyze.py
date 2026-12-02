@@ -40,6 +40,27 @@ def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, flo
     return result
 
 
+def _fallback_layers(model: IntModel) -> tuple[str, ...]:
+    return tuple(node.name for node in model.nodes
+                 if node.dense is not None and node.dense.fallback is not None)
+
+
+def select_fallback(graph: Graph, model: IntModel, report: Report) -> tuple[str, ...]:
+    """Choose Dense layers to run in floating point from matching evaluation results.
+
+    The report must have been measured on this exact candidate integer model.
+    Only Dense layers whose maximum absolute error exceeds their own limit are
+    selected; violations at other signals cannot be repaired by this fallback.
+    """
+    check_pair(graph, model)
+    if report.model_digest != model.digest or report.graph_digest != graph.digest:
+        fail("model-identity", "fallback", "evaluation results did not measure this model")
+    report.check_model(model)
+    violated = set(report.violations)
+    return tuple(node.name for node in graph.nodes
+                 if node.op == "dense" and node.name in violated)
+
+
 def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
             limits: Mapping[str, float] | None = None, calibration: Calibration | None = None) -> Report:
     check_pair(graph, model)
@@ -50,6 +71,7 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
             fail("calibration-identity", "comparison", "selected statistics did not compile the model")
         coverage = project(graph, calibration)
     runner = Runner(model)
+    fallback = set(_fallback_layers(model))
     names = model.signal_names
     errors = {name: ErrorBuffer() for name in names}
     saturation = {name: Saturation() for name in names}
@@ -69,7 +91,8 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
         limit = budgets.get(name)
         violation = limit is not None and metrics.maximum is not None and metrics.maximum > limit
         layers.append(LayerReport(name, graph.widths[name], name in graph.outputs,
-                                  metrics, saturation[name], limit, violation))
+                                  metrics, saturation[name], limit, violation,
+                                  name in fallback))
     return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage)
 
 

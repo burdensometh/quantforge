@@ -38,6 +38,10 @@ def _parser() -> argparse.ArgumentParser:
     compile_graph.add_argument("graph", type=Path)
     compile_graph.add_argument("calibration", type=Path)
     compile_graph.add_argument("-o", "--output", type=Path, required=True)
+    compile_graph.add_argument("--fallback", action="append", metavar="LAYER",
+                               help="run one Dense layer in floating point; may be repeated")
+    compile_graph.add_argument("--fallback-from", type=Path, metavar="REPORT",
+                               help="use measured evaluation limits to fall back only over-limit Dense layers")
 
     run = commands.add_parser("run", help="execute the loaded model over JSONL inputs")
     run.add_argument("model", type=Path)
@@ -103,7 +107,11 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                                resume=args.resume, keep_open=args.keep_open)
         return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
     if args.command == "compile":
-        compiled = compile_file(args.graph, args.calibration, args.output)
+        if args.fallback is not None and args.fallback_from is not None:
+            fail("argument", "compile", "--fallback and --fallback-from are exclusive")
+        chosen = None if args.fallback is None else tuple(args.fallback)
+        compiled = compile_file(args.graph, args.calibration, args.output, fallback=chosen,
+                                fallback_report=args.fallback_from)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0
     if args.command == "run":
         run = execute_file(args.model, args.samples, args.output, codes=args.codes)

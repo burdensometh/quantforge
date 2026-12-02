@@ -11,10 +11,19 @@ from .numeric import AddRatio, Ratio
 
 
 @dataclass(frozen=True, slots=True)
+class FloatPath:
+    """Dequantize the integer input, then evaluate with the source weights."""
+
+    input_scale: float
+    output_scale: float
+
+
+@dataclass(frozen=True, slots=True)
 class Step:
     node: IntNode
     ratios: tuple[Ratio, ...] = ()
     add_ratio: AddRatio | None = None
+    float_path: FloatPath | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +43,10 @@ def prepare(model: IntModel) -> ExecutionPlan:
                 fail("missing", f"plan.{node.name}", "dense parameters")
             ratios = tuple(Ratio.between(sources[0], target, scale)
                            for scale in node.dense.weight_scales)
-            steps.append(Step(node, ratios))
+            path = None
+            if node.dense.fallback is not None:
+                path = FloatPath(sources[0], target)
+            steps.append(Step(node, ratios, float_path=path))
         elif node.op == "add":
             steps.append(Step(node, add_ratio=AddRatio.between(*sources, target)))
         else:

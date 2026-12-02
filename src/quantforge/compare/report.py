@@ -20,6 +20,7 @@ from ..quant import IntModel
 from .metrics import ErrorStats
 
 REPORT = "quantforge.comparison"
+FALLBACK_FIELD = "fallback"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,9 +32,10 @@ class LayerReport:
     saturation: Saturation
     limit: float | None
     violated: bool
+    fallback: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "id": self.name,
             "width": self.width,
             "output": self.output,
@@ -42,11 +44,14 @@ class LayerReport:
             "limit": self.limit,
             "violated": self.violated,
         }
+        if self.fallback:
+            result[FALLBACK_FIELD] = True
+        return result
 
     @classmethod
     def from_dict(cls, value: Any, location: str) -> LayerReport:
         obj = fields(value, location, {"id", "width", "output", "errors", "saturation",
-                                       "limit", "violated"})
+                                       "limit", "violated"}, {FALLBACK_FIELD})
         name = identifier(obj["id"], member(location, "id"))
         size = width(obj["width"], member(location, "width"))
         output = boolean(obj["output"], member(location, "output"))
@@ -61,7 +66,12 @@ class LayerReport:
             fail("limit", location, "violation flag disagrees with measured maximum and limit")
         if errors.values != saturation.values:
             fail("coverage", location, "error and saturation denominators differ")
-        return cls(name, size, output, errors, saturation, limit, violated)
+        fallback = False
+        if FALLBACK_FIELD in obj:
+            fallback = boolean(obj[FALLBACK_FIELD], member(location, FALLBACK_FIELD))
+            if not fallback:
+                fail("fallback", member(location, FALLBACK_FIELD), "only true is written")
+        return cls(name, size, output, errors, saturation, limit, violated, fallback)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,8 +94,12 @@ class Report:
     def violations(self) -> tuple[str, ...]:
         return tuple(layer.name for layer in self.layers if layer.violated)
 
+    @property
+    def fallback_layers(self) -> tuple[str, ...]:
+        return tuple(layer.name for layer in self.layers if layer.fallback)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "graph_digest": self.graph_digest,
             "model_digest": self.model_digest,
             "samples": self.samples,
@@ -93,12 +107,15 @@ class Report:
             "layers": [layer.to_dict() for layer in self.layers],
             "coverage": None if self.coverage is None else [item.to_dict() for item in self.coverage],
         }
+        if self.fallback_layers:
+            result["fallback_layers"] = list(self.fallback_layers)
+        return result
 
     @classmethod
     def from_dict(cls, value: Any) -> Report:
         location = "comparison"
         obj = fields(value, location, {"graph_digest", "model_digest", "samples", "passed",
-                                       "layers", "coverage"})
+                                       "layers", "coverage"}, {"fallback_layers"})
         graph = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         model = digest_text(obj["model_digest"], member(location, "model_digest"))
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
@@ -111,6 +128,17 @@ class Report:
             fail("coverage", layers_path, "layer denominator disagrees with report samples")
         if not any(layer.output for layer in layers):
             fail("coverage", layers_path, "report has no output signal")
+        listed = tuple(layer.name for layer in layers if layer.fallback)
+        if "fallback_layers" in obj:
+            fallback_path = member(location, "fallback_layers")
+            raw_fallback = array(obj["fallback_layers"], fallback_path)
+            declared = tuple(identifier(item, member(fallback_path, index))
+                             for index, item in enumerate(raw_fallback))
+            unique(declared, fallback_path)
+            if declared != listed:
+                fail("fallback", fallback_path, "fallback list disagrees with layer flags")
+        elif listed:
+            fail("fallback", layers_path, "layer fallback flags require a fallback list")
         coverage = None
         if obj["coverage"] is not None:
             coverage_path = member(location, "coverage")
@@ -134,6 +162,10 @@ class Report:
         actual = tuple((layer.name, layer.width, layer.output) for layer in self.layers)
         if actual != expected:
             fail("coverage", "comparison.layers", "layer layout differs from model")
+        compiled = tuple(node.name for node in model.nodes
+                         if node.dense is not None and node.dense.fallback is not None)
+        if self.fallback_layers != compiled:
+            fail("fallback", "comparison.layers", "report fallback layers differ from model")
 
     def check_coverage(self, graph: Graph, stats: Calibration, model: IntModel) -> None:
         self.check_model(model)

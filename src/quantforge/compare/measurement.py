@@ -41,12 +41,14 @@ class SampleMeasurement:
     saturation: tuple[int, int]
     reference_saturation: tuple[int, int]
     channels: tuple[Measurement, ...]
+    fallback: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "model_digest": self.model_digest,
             "signal": self.signal,
             "scale": self.scale,
+            "fallback": self.fallback,
             "below": self.saturation[0],
             "above": self.saturation[1],
             "reference_below": self.reference_saturation[0],
@@ -65,6 +67,9 @@ def measure_sample(graph: Graph, model: IntModel, inputs: Any, signal: str) -> S
     assert executed.trace is not None
     trace = executed.trace[signal]
     scale = model.scales[signal]
+    producer = next((node for node in model.nodes if node.name == signal), None)
+    fallback = producer is not None and producer.dense is not None \
+        and producer.dense.fallback is not None
     rows = tuple(
         Measurement(index, floated, code, code * scale, expected)
         for index, (floated, code, expected) in enumerate(zip(float_result, trace, int_result.codes,
@@ -72,4 +77,4 @@ def measure_sample(graph: Graph, model: IntModel, inputs: Any, signal: str) -> S
     )
     event = executed.saturation[signal]
     return SampleMeasurement(model.digest, signal, scale, (event.below, event.above),
-                             (int_result.below, int_result.above), rows)
+                             (int_result.below, int_result.above), rows, fallback)
