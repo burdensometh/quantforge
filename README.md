@@ -26,6 +26,17 @@ integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
 output path. Inspect an existing artifact with `quantforge inspect`.
 
+A comparison run with `--calibration` records evaluation provenance: the
+calibration generation digest and an ordered prefix over the evaluated
+sample ids and inputs. `compile` can gate publication on such a report with
+`--gate-report` plus `--gate-samples`. The candidate is published only when
+the report passes its limits and names the candidate package, its
+calibration generation and the exact ordered evaluation feed. Reports for
+another package, calibration or feed are rejected; reports lacking
+provenance load normally but cannot pass the gate. A failed gate never
+modifies the published package, and without the flags compilation is
+unchanged.
+
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width

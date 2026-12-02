@@ -23,6 +23,28 @@ REPORT = "quantforge.comparison"
 
 
 @dataclass(frozen=True, slots=True)
+class Evidence:
+    """Provenance tying a report to one calibration and one ordered feed."""
+
+    calibration_digest: str
+    evaluation_prefix: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "calibration_digest": self.calibration_digest,
+            "evaluation_prefix": self.evaluation_prefix,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any, location: str) -> Evidence:
+        obj = fields(value, location, {"calibration_digest", "evaluation_prefix"})
+        calibration = digest_text(obj["calibration_digest"],
+                                  member(location, "calibration_digest"))
+        prefix = digest_text(obj["evaluation_prefix"], member(location, "evaluation_prefix"))
+        return cls(calibration, prefix)
+
+
+@dataclass(frozen=True, slots=True)
 class LayerReport:
     name: str
     width: int
@@ -71,6 +93,7 @@ class Report:
     samples: int
     layers: tuple[LayerReport, ...]
     coverage: tuple[Coverage, ...] | None
+    evidence: Evidence | None
 
     @property
     def digest(self) -> str:
@@ -92,13 +115,14 @@ class Report:
             "passed": self.passed,
             "layers": [layer.to_dict() for layer in self.layers],
             "coverage": None if self.coverage is None else [item.to_dict() for item in self.coverage],
+            "evidence": None if self.evidence is None else self.evidence.to_dict(),
         }
 
     @classmethod
     def from_dict(cls, value: Any) -> Report:
         location = "comparison"
         obj = fields(value, location, {"graph_digest", "model_digest", "samples", "passed",
-                                       "layers", "coverage"})
+                                       "layers", "coverage", "evidence"})
         graph = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         model = digest_text(obj["model_digest"], member(location, "model_digest"))
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
@@ -122,7 +146,14 @@ class Report:
                     fail("coverage", coverage_path, "comparison and calibration signal layouts differ")
             if len({entry.samples for entry in coverage}) != 1:
                 fail("coverage", coverage_path, "calibration row counts differ")
-        result = cls(graph, model, samples, layers, coverage)
+        evidence = None
+        if obj["evidence"] is not None:
+            evidence = Evidence.from_dict(obj["evidence"], member(location, "evidence"))
+            if samples == 0:
+                fail("evidence", location, "evidence requires at least one evaluated sample")
+            if coverage is None:
+                fail("evidence", location, "evidence requires calibration coverage")
+        result = cls(graph, model, samples, layers, coverage, evidence)
         if boolean(obj["passed"], member(location, "passed")) != result.passed:
             fail("verdict", location, "pass flag disagrees with report evidence")
         return result
@@ -143,6 +174,26 @@ class Report:
             fail("coverage", "comparison", "report did not record calibration coverage")
         if self.coverage != project(graph, stats):
             fail("coverage", "comparison", "report coverage differs from calibration")
+
+    def check_gate(self, model: IntModel, stats: Calibration, evaluation_prefix: str) -> None:
+        """Release-time precision gate for a candidate integer package.
+
+        Passes only when the report itself passed and its provenance names the
+        candidate package, its calibration generation and this exact ordered
+        evaluation feed. Reports without provenance are readable but never
+        release a package.
+        """
+        self.check_model(model)
+        if self.evidence is None:
+            fail("provenance", "gate", "report carries no calibration or evaluation source")
+        if model.calibration_digest != stats.digest:
+            fail("calibration-identity", "gate", "statistics did not compile the candidate package")
+        if self.evidence.calibration_digest != model.calibration_digest:
+            fail("provenance", "gate", "report belongs to a different calibration generation")
+        if self.evidence.evaluation_prefix != evaluation_prefix:
+            fail("provenance", "gate", "report evaluated a different ordered input feed")
+        if not self.passed:
+            fail("precision-limit", "gate", "report does not pass its precision limits")
 
 
 def load_report(path: str | Path, model: IntModel | None = None) -> Report:

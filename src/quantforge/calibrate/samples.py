@@ -5,13 +5,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator, Mapping
+from typing import Any, BinaryIO, Iterable, Iterator, Mapping
 
 from ..graph.contracts import content_digest, fail, fields, identifier, strict_loads
 from ..graph.tensor import Vector
 
 MAX_SAMPLE_BYTES = 8 * 1024 * 1024
 EMPTY_PREFIX = content_digest({"sample-prefix": 1})
+EMPTY_EVALUATION_PREFIX = content_digest({"evaluation-prefix": 1})
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,18 @@ def sample_digest(reference: str | None, inputs: Mapping[str, Vector]) -> str:
 
 def extend_prefix(previous: str, current: str) -> str:
     return content_digest([previous, current])
+
+
+def evaluation_prefix(samples: Iterable[Sample]) -> str:
+    """Digest the ordered evaluation inputs, including each row's declared id.
+
+    The chain changes when a row is added, removed, reordered or its inputs or
+    id change, so a report carrying it proves which ordered feed produced it.
+    """
+    prefix = EMPTY_EVALUATION_PREFIX
+    for sample in samples:
+        prefix = extend_prefix(prefix, sample_digest(sample.reference, sample.inputs))
+    return prefix
 
 
 def read_stream(stream: BinaryIO, label: str) -> Iterator[Sample]:

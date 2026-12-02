@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .calibrate import Calibration, CalibrationSession, read_samples
+from .calibrate.samples import evaluation_prefix
 from .compare import Report, compare, load_report, save_report
 from .compare.analyze import IntegerAudit, audit_integer, check_pair
 from .graph.contracts import fail
@@ -49,11 +50,23 @@ def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str
 
 
 def compile_file(graph_path: str | Path, calibration_path: str | Path,
-                 output: str | Path) -> Compilation:
-    _different_paths((graph_path, calibration_path), output)
+                 output: str | Path, *, gate_report_path: str | Path | None = None,
+                 gate_samples_path: str | Path | None = None) -> Compilation:
+    inputs = (graph_path, calibration_path)
+    if gate_report_path is not None or gate_samples_path is not None:
+        if gate_report_path is None or gate_samples_path is None:
+            fail("argument", "compile", "the precision gate needs both a report and an evaluation feed")
+        inputs += (gate_report_path, gate_samples_path)
+    _different_paths(inputs, output)
     graph = load_graph(graph_path)
     calibration = load_calibration(calibration_path)
     compilation = compile_model(graph, calibration)
+    if gate_report_path is not None:
+        # The gate is fully evaluated before the output is touched, so a
+        # rejected candidate leaves any previously published package intact.
+        samples = tuple(read_samples(gate_samples_path))
+        report = load_report(gate_report_path)
+        report.check_gate(compilation.model, calibration, evaluation_prefix(iter(samples)))
     save_model(output, compilation.model)
     return compilation
 
@@ -82,8 +95,12 @@ def compare_file(graph_path: str | Path, model_path: str | Path, sample_path: st
     graph = load_graph(graph_path)
     model = load_model(model_path)
     calibration = None if calibration_path is None else load_calibration(calibration_path, graph)
-    report = compare(graph, model, (sample.inputs for sample in read_samples(sample_path)),
-                     limits=limits, calibration=calibration)
+    samples = tuple(read_samples(sample_path))
+    # With calibration coverage the report records which ordered feed produced
+    # it, so release gates can later prove the exact evaluation inputs.
+    prefix = None if calibration is None else evaluation_prefix(iter(samples))
+    report = compare(graph, model, (sample.inputs for sample in samples),
+                     limits=limits, calibration=calibration, evaluation_prefix=prefix)
     if output is not None:
         save_report(output, report)
     return report

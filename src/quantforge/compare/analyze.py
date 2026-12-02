@@ -14,7 +14,7 @@ from ..kernel import Runner, Saturation
 from ..quant import IntModel
 from .metrics import ErrorBuffer
 from .reference import float_reference, integer_reference
-from .report import LayerReport, Report
+from .report import Evidence, LayerReport, Report
 
 
 def check_pair(graph: Graph, model: IntModel) -> None:
@@ -41,14 +41,20 @@ def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, flo
 
 
 def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
-            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None) -> Report:
+            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None,
+            evaluation_prefix: str | None = None) -> Report:
     check_pair(graph, model)
     budgets = _validate_limits(limits or {}, graph)
+    if evaluation_prefix is not None and calibration is None:
+        fail("argument", "comparison", "evaluation provenance requires calibration coverage")
     coverage = None
+    evidence = None
     if calibration is not None:
         if calibration.digest != model.calibration_digest:
             fail("calibration-identity", "comparison", "selected statistics did not compile the model")
         coverage = project(graph, calibration)
+        if evaluation_prefix is not None:
+            evidence = Evidence(calibration.digest, evaluation_prefix)
     runner = Runner(model)
     names = model.signal_names
     errors = {name: ErrorBuffer() for name in names}
@@ -63,6 +69,8 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
             errors[name].add(floated[name], scaled, f"comparison.{name}")
             saturation[name] = saturation[name].merge(integer.saturation[name])
         samples_seen += 1
+    if evidence is not None and samples_seen == 0:
+        fail("evidence", "comparison", "evidence requires at least one evaluated sample")
     layers = []
     for name in names:
         metrics = errors[name].finish()
@@ -70,7 +78,7 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
         violation = limit is not None and metrics.maximum is not None and metrics.maximum > limit
         layers.append(LayerReport(name, graph.widths[name], name in graph.outputs,
                                   metrics, saturation[name], limit, violation))
-    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage)
+    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage, evidence)
 
 
 @dataclass(frozen=True, slots=True)

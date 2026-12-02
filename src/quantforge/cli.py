@@ -38,6 +38,10 @@ def _parser() -> argparse.ArgumentParser:
     compile_graph.add_argument("graph", type=Path)
     compile_graph.add_argument("calibration", type=Path)
     compile_graph.add_argument("-o", "--output", type=Path, required=True)
+    compile_graph.add_argument("--gate-report", type=Path,
+                               help="passing comparison report required before publication")
+    compile_graph.add_argument("--gate-samples", type=Path,
+                               help="ordered evaluation feed the gate report must match")
 
     run = commands.add_parser("run", help="execute the loaded model over JSONL inputs")
     run.add_argument("model", type=Path)
@@ -103,8 +107,11 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                                resume=args.resume, keep_open=args.keep_open)
         return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
     if args.command == "compile":
-        compiled = compile_file(args.graph, args.calibration, args.output)
-        return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0
+        compiled = compile_file(args.graph, args.calibration, args.output,
+                                gate_report_path=args.gate_report,
+                                gate_samples_path=args.gate_samples)
+        return {"digest": compiled.model.digest, "work": compiled.facts.to_dict(),
+                "gate": args.gate_report is not None}, 0
     if args.command == "run":
         run = execute_file(args.model, args.samples, args.output, codes=args.codes)
         return {"digest": run.digest, "payload": run.to_dict()}, 0
