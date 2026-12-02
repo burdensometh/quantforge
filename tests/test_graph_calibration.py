@@ -30,6 +30,15 @@ class GraphTests(unittest.TestCase):
         changed["nodes"][0]["bias"][0] = 10
         self.assertNotEqual(Graph.from_dict(changed).digest, self.graph.digest)
 
+    def test_input_order_digest_is_a_pure_permutation(self):
+        reordered = tuple(reversed(self.graph.inputs))
+        expected = Graph.from_dict({**self.graph.to_dict(),
+                                    "inputs": [port.to_dict() for port in reordered]})
+        self.assertEqual(self.graph.digest_with_input_order(reordered), expected.digest)
+        self.assertNotEqual(expected.digest, self.graph.digest)
+        with self.assertRaisesRegex(QuantForgeError, "reordered ports"):
+            self.graph.digest_with_input_order((self.graph.inputs[0],))
+
     def test_cycle_and_unknown_reference(self):
         changed = self.graph.to_dict()
         changed["nodes"][0]["inputs"] = ["left"]
@@ -63,6 +72,18 @@ class GraphTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(QuantForgeError):
                 strict_loads(raw, "test")
 
+    def test_single_input_accepts_bare_vector_and_named_object(self):
+        graph = Graph.from_dict({
+            "version": 1, "name": "single", "inputs": [{"id": "x", "width": 3}],
+            "nodes": [{"id": "y", "op": "identity", "inputs": ["x"]}], "outputs": ["y"],
+        })
+        bare = evaluate(graph, [1, 2, 3])
+        named = evaluate(graph, {"x": [1, 2, 3]})
+        self.assertEqual(bare.outputs["y"], named.outputs["y"])
+        self.assertEqual(bare.outputs["y"], (1.0, 2.0, 3.0))
+        with self.assertRaisesRegex(QuantForgeError, "input-ports"):
+            evaluate(graph, {"x": [1, 2, 3], "extra": [0]})
+
 
 class CalibrationTests(unittest.TestCase):
     def setUp(self):
@@ -80,10 +101,11 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(project(self.graph, state)[-1].expected, 16)
         self.assertIs(state, session.freeze())
 
-    def test_bad_sample_does_not_change_session(self):
+    def test_missing_port_fails_without_moving_statistics_and_retries(self):
         session = CalibrationSession(self.graph)
-        before = session.observe(self.samples[0])
-        with self.assertRaises(QuantForgeError):
+        session.observe(self.samples[0])
+        before = session.state
+        with self.assertRaisesRegex(QuantForgeError, "input-ports"):
             session.observe(Sample({"features": [1, 2, 3]}))
         self.assertIs(before, session.state)
         self.assertEqual(session.observe(self.samples[1]).samples, 2)
@@ -144,6 +166,67 @@ class CalibrationTests(unittest.TestCase):
     def test_weight_range_with_zero_endpoint_is_validated(self):
         with self.assertRaises(QuantForgeError):
             Range.from_dict({"count": 3, "min": 0, "max": 2, "zeros": 0}, "test")
+
+    def test_input_port_reorder_resumes_under_stored_identity(self):
+        session = CalibrationSession(self.graph)
+        collecting = session.observe(self.samples[0])
+
+        document = self.graph.to_dict()
+        document["inputs"] = list(reversed(document["inputs"]))
+        reordered = Graph.from_dict(document)
+        self.assertNotEqual(reordered.digest, collecting.graph_digest)
+
+        resumed = CalibrationSession(reordered, collecting)
+        # The session keeps the graph whose identity and order the stored
+        # statistics belong to, not the caller's reordered declaration.
+        self.assertEqual(resumed.graph.digest, self.graph.digest)
+        self.assertEqual(resumed.graph.inputs, self.graph.inputs)
+        self.assertEqual(resumed.graph.signal_names, self.graph.signal_names)
+        resumed.observe_all(self.samples[1:])
+        self.assertEqual(resumed.state.graph_digest, self.graph.digest)
+
+        direct = CalibrationSession(self.graph)
+        direct.observe_all(self.samples)
+        self.assertEqual(resumed.freeze().digest, direct.freeze().digest)
+
+    def test_input_port_rename_or_width_change_rejects_resume(self):
+        state = CalibrationSession(self.graph)
+        state.observe_all(self.samples)
+        frozen = state.freeze()
+
+        renamed = self.graph.to_dict()
+        renamed["inputs"][0]["id"] = "feature_rows"
+        for node in renamed["nodes"]:
+            node["inputs"] = ["feature_rows" if ref == "features" else ref
+                              for ref in node["inputs"]]
+        with self.assertRaisesRegex(QuantForgeError, "graph-identity"):
+            CalibrationSession(Graph.from_dict(renamed), frozen)
+
+        # A width change produces a different but perfectly valid graph; it is
+        # not a reordering of the stored ports and must not resume.
+        narrow = {"version": 1, "name": "single", "inputs": [{"id": "x", "width": 3}],
+                  "nodes": [{"id": "y", "op": "identity", "inputs": ["x"]}], "outputs": ["y"]}
+        base = Graph.from_dict(narrow)
+        stats = CalibrationSession(base)
+        stats.observe(Sample({"x": [1, 2, 3]}))
+        frozen = stats.freeze()
+        wider = Graph.from_dict({**narrow, "inputs": [{"id": "x", "width": 4}]})
+        with self.assertRaisesRegex(QuantForgeError, "graph-identity"):
+            CalibrationSession(wider, frozen)
+
+    def test_reordered_graph_compiles_to_stored_identity(self):
+        session = CalibrationSession(self.graph)
+        session.observe_all(self.samples)
+        frozen = session.freeze()
+        original = compile_model(self.graph, frozen).model
+
+        document = self.graph.to_dict()
+        document["inputs"] = list(reversed(document["inputs"]))
+        reordered = Graph.from_dict(document)
+        rebuilt = compile_model(reordered, frozen).model
+        self.assertEqual(rebuilt.graph_digest, original.graph_digest)
+        self.assertEqual(rebuilt.inputs, original.inputs)
+        self.assertEqual(rebuilt.digest, original.digest)
 
     def test_prefix_preserves_order_and_counts_repeat_rows(self):
         first = CalibrationSession(self.graph)

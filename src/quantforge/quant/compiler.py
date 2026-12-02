@@ -55,7 +55,9 @@ def compile_dense(node: Node, calibration: Calibration, input_scale: float) -> D
 
 
 def compile_model(graph: Graph, calibration: Calibration) -> Compilation:
-    calibration.require_frozen(graph)
+    # Adopt the stored identity: a source that only reorders input declarations
+    # compiles to the graph identity and port order the statistics belong to.
+    graph = calibration.require_frozen(graph)
     scales = {}
     constants = []
     for name in graph.signal_names:

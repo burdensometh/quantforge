@@ -12,7 +12,7 @@ from ..graph.model import Graph
 from ..kernel import Runner
 from ..portable import ExecutionRecord
 from ..quant import IntModel
-from .analyze import audit_integer, compare
+from .analyze import audit_integer, bind_graph, compare
 from .report import LayerReport, Report
 
 
@@ -93,6 +93,7 @@ def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sa
     if type(max_differences) is not int or not 0 <= max_differences <= 1024:
         fail("bounds", "replay.max-differences", "expected integer from 0 through 1024")
     recorded.check_model(model)
+    graph = bind_graph(graph, model)
     if recorded.coverage is not None:
         if calibration is None:
             fail("coverage", "replay", "provide calibration to verify recorded coverage")

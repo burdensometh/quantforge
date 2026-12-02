@@ -24,7 +24,10 @@ class CalibrationSession:
         if state is None:
             state = Calibration.new(graph)
         else:
-            state.check_graph(graph)
+            # Resume under the stored identity: a graph that only reorders its
+            # input declarations is accepted, but the session keeps the graph
+            # whose digest and port order the stored statistics belong to.
+            graph = state.check_graph(graph)
         self.graph = graph
         self._state = state
         self._commit = commit

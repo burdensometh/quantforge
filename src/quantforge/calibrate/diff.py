@@ -77,7 +77,7 @@ class CalibrationDelta:
 
 
 def diff_calibration(graph: Graph, previous: Calibration, current: Calibration) -> CalibrationDelta:
-    previous.check_graph(graph)
+    graph = previous.check_graph(graph)
     current.check_graph(graph)
     changed = tuple(
         RangeDelta(name, previous.signals[name], current.signals[name])

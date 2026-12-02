@@ -10,7 +10,7 @@ from ..graph.contracts import fail
 from ..graph.model import Graph
 from ..kernel import Runner
 from ..quant import IntModel
-from .analyze import check_pair
+from .analyze import bind_graph
 from .reference import float_reference, integer_reference
 
 
@@ -56,7 +56,7 @@ class SampleMeasurement:
 
 
 def measure_sample(graph: Graph, model: IntModel, inputs: Any, signal: str) -> SampleMeasurement:
-    check_pair(graph, model)
+    graph = bind_graph(graph, model)
     if signal not in model.widths:
         fail("selection", "measure", f"unknown signal {signal}")
     float_result = float_reference(graph, inputs)[signal]

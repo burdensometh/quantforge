@@ -12,7 +12,7 @@ from ..graph.contracts import fail, unique
 from ..graph.model import Graph
 from ..kernel import Runner, Saturation
 from ..quant import IntModel
-from .analyze import check_pair
+from .analyze import bind_graph, check_pair
 from .metrics import ErrorBuffer, ErrorStats
 from .reference import float_reference
 
@@ -122,6 +122,8 @@ def assess_recalibration(graph: Graph, previous: IntModel, candidate: IntModel,
                          signals: tuple[str, ...] | None = None) -> Regression:
     check_pair(graph, previous)
     check_pair(graph, candidate)
+    # Both models share one stored identity; evaluate the source in that order.
+    graph = bind_graph(graph, previous)
     names = graph.outputs if signals is None else signals
     unique(names, "regression.signals")
     if not names:

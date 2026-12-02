@@ -17,7 +17,7 @@ from ..calibrate import Calibration
 from ..graph.contracts import fail
 from ..graph.model import Graph
 from ..quant import IntModel
-from .analyze import check_pair
+from .analyze import bind_graph
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +91,8 @@ def audit_compilation(graph: Graph, frozen: Calibration, executable: IntModel, *
                       max_examples: int = 20) -> CompilationAudit:
     if type(max_examples) is not int or not 0 <= max_examples <= 1024:
         fail("bounds", "audit-compile.max-examples", "expected integer from 0 through 1024")
-    frozen.require_frozen(graph)
-    check_pair(graph, executable)
+    graph = frozen.require_frozen(graph)
+    graph = bind_graph(graph, executable)
     audit = _Audit(max_examples)
     audit.check("calibration_digest", frozen.digest, executable.calibration_digest)
     expected_scales = {}

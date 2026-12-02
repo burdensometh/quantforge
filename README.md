@@ -30,13 +30,19 @@ The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width
 vectors. A JSONL sample is a vector for a single input, an object keyed
-by input port, or an object with a sample `id` and `inputs`. Blank lines
+by input port, or an object with a sample `id` and `inputs`. Inputs bind
+by port name, so reordering the graph's `inputs` array without changing
+names, widths, nodes or outputs does not alter execution; a checkpoint
+resumes under the stored identity and port order, while renaming a port
+or changing its width is rejected. Blank lines
 are ignored. Values must be finite. Each sample is evaluated before
 its observations become visible to calibration.
 
 Use `--checkpoint --keep-open` to save a collecting snapshot after
 each accepted row. Use `--checkpoint --resume` with the next set of rows
-to append and freeze. Conflicting writers are rejected with the persisted generation. The caller
+to append and freeze. A resumed graph that only reorders its declared
+input ports is accepted and continues under the checkpoint's stored
+identity and order. Conflicting writers are rejected with the persisted generation. The caller
 selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.

@@ -9,7 +9,7 @@ from typing import Any
 
 from .calibrate import Calibration, CalibrationSession, read_samples
 from .compare import Report, compare, load_report, save_report
-from .compare.analyze import IntegerAudit, audit_integer, check_pair
+from .compare.analyze import IntegerAudit, audit_integer, bind_graph
 from .graph.contracts import fail
 from .graph.model import Graph
 from .kernel import Runner
@@ -123,7 +123,7 @@ def check_chain(graph_path: str | Path, model_path: str | Path, *,
                 recompile: bool = False) -> Chain:
     graph = load_graph(graph_path)
     model = load_model(model_path)
-    check_pair(graph, model)
+    graph = bind_graph(graph, model)
     calibration = None
     report = None
     execution = None

@@ -48,7 +48,7 @@ class Coverage:
 
 
 def project(graph: Graph, calibration: Calibration) -> tuple[Coverage, ...]:
-    calibration.check_graph(graph)
+    graph = calibration.check_graph(graph)
     outputs = set(graph.outputs)
     return tuple(
         Coverage(

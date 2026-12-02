@@ -122,7 +122,7 @@ class RangeReview:
 
 def review_ranges(graph: Graph, calibration: Calibration, rows: Iterable[Sample], *,
                   signals: tuple[str, ...] | None = None) -> RangeReview:
-    calibration.check_graph(graph)
+    graph = calibration.check_graph(graph)
     if not calibration.frozen:
         fail("unfinished", "range-review", "freeze calibration before checking coverage")
     names = graph.signal_names if signals is None else signals

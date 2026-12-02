@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from quantforge.compare import load_report
-from quantforge.graph import QuantForgeError
+from quantforge.calibrate import read_samples
+from quantforge.graph import Graph, QuantForgeError
 from quantforge.graph.contracts import content_digest
-from quantforge.portable import load_execution, load_model, save_model
+from quantforge.portable import load_calibration, load_execution, load_graph, load_model, save_model
+from quantforge.portable import open_checkpoint
 from quantforge.portable.io import write_document
 from quantforge.workflow import calibrate_file, check_chain, compare_file, compile_file, execute_file
 
@@ -105,3 +107,39 @@ class WorkflowTests(unittest.TestCase):
     def test_input_and_output_cannot_alias(self):
         with self.assertRaisesRegex(QuantForgeError, "would replace"):
             execute_file(self.model, EVAL, self.model)
+
+    def _reordered_graph(self) -> Graph:
+        document = load_graph(GRAPH).to_dict()
+        document["inputs"] = list(reversed(document["inputs"]))
+        return Graph.from_dict(document)
+
+    def test_checkpoint_resume_with_reordered_ports_keeps_identity(self):
+        checkpoint = self.root / "open.qf"
+        rows = list(read_samples(TRAIN))
+        session = open_checkpoint(checkpoint, load_graph(GRAPH))
+        session.observe(rows[0])
+        resumed = open_checkpoint(checkpoint, self._reordered_graph(), resume=True)
+        self.assertEqual(resumed.graph.digest, load_graph(GRAPH).digest)
+        resumed.observe_all(rows[1:])
+        frozen = resumed.freeze()
+        self.assertEqual(frozen.graph_digest, load_graph(GRAPH).digest)
+        direct = calibrate_file(GRAPH, TRAIN, self.root / "direct.qf")
+        self.assertEqual(frozen.digest, direct.digest)
+
+    def test_compare_accepts_reordered_source(self):
+        path = self.root / "reordered.json"
+        write_document(path, self._reordered_graph().to_dict())
+        report = compare_file(path, self.model, EVAL, None, calibration_path=self.cal)
+        self.assertTrue(report.passed)
+        self.assertEqual(report.graph_digest, self.built.graph_digest)
+
+    def test_compare_rejects_renamed_port(self):
+        document = load_graph(GRAPH).to_dict()
+        document["inputs"][0]["id"] = "feature_rows"
+        for node in document["nodes"]:
+            node["inputs"] = ["feature_rows" if ref == "features" else ref
+                              for ref in node["inputs"]]
+        path = self.root / "renamed.json"
+        write_document(path, Graph.from_dict(document).to_dict())
+        with self.assertRaisesRegex(QuantForgeError, "graph-identity"):
+            compare_file(path, self.model, EVAL, None)

@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 from ..graph.contracts import array, content_digest, digest_text, enum_text, exact_keys
 from ..graph.contracts import fail, fields, identifier, integer, member
-from ..graph.model import Graph
+from ..graph.model import Graph, reconcile_graph
 from .range import Range
 from .samples import EMPTY_PREFIX
 
@@ -104,9 +104,16 @@ class Calibration:
             fail("coverage", location, "signal emptiness disagrees with accepted sample count")
         return cls(graph_digest, status, samples, prefix, signals, weights)
 
-    def check_graph(self, graph: Graph) -> None:
-        if self.graph_digest != graph.digest:
-            fail("graph-identity", "calibration", "statistics belong to a different graph")
+    def check_graph(self, graph: Graph) -> Graph:
+        """Verify this evidence belongs to `graph` under the name-based input contract.
+
+        Inputs are bound by name everywhere samples are executed, so a source
+        that declares the same ports in another declaration order is the same
+        graph. The returned graph carries the stored identity and the original
+        stored port order; the caller should use it for the rest of the
+        session so reports and compiled artifacts keep the old identity.
+        """
+        graph = reconcile_graph(graph, self.graph_digest)
         exact_keys(dict(self.signals), set(graph.widths), "calibration.signals")
         for name, expected_width in graph.widths.items():
             actual = self.signals[name].count
@@ -120,10 +127,12 @@ class Calibration:
             if self.weights[name] != expected:
                 fail("weight-identity", f"calibration.weights.{name}",
                      "axis or coefficient coverage disagrees with source weights")
+        return graph
 
-    def require_frozen(self, graph: Graph) -> None:
-        self.check_graph(graph)
+    def require_frozen(self, graph: Graph) -> Graph:
+        graph = self.check_graph(graph)
         if not self.frozen:
             fail("unfinished", "calibration", "freeze the statistics before compiling")
         if self.samples == 0:
             fail("empty-calibration", "calibration", "at least one accepted sample is required")
+        return graph

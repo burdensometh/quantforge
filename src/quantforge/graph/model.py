@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import permutations
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -14,6 +15,7 @@ from .tensor import DenseWeights, Vector, vector, width
 OPS = ("dense", "relu", "add", "concat", "identity")
 MAX_SIGNALS = 1024
 MAX_FAN_IN = 64
+MAX_INPUT_ORDERINGS = 40_320  # 8!
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,3 +188,67 @@ class Graph:
                 fail("reference", "graph.outputs", output)
         draft = cls(name, inputs, nodes, outputs, MappingProxyType(widths), "")
         return cls(name, inputs, nodes, outputs, draft.widths, content_digest(draft.to_dict()))
+
+    def digest_with_input_order(self, ports: tuple[Port, ...]) -> str:
+        """Digest this graph with a replacement ordered declaration of its inputs.
+
+        Only the input declaration order changes. Every other contract value
+        (port names and widths, nodes, outputs) is taken from this graph, so
+        the result is provably a permutation of the same source document.
+        """
+        self._check_same_ports(ports)
+        document = self.to_dict()
+        document["inputs"] = [port.to_dict() for port in ports]
+        return content_digest(document)
+
+    def _check_same_ports(self, ports: tuple[Port, ...]) -> None:
+        if {port.name for port in ports} != {port.name for port in self.inputs}:
+            fail("input-ports", "graph.inputs", "reordered ports must keep the same names")
+        if {port.name: port.width for port in ports} != {port.name: port.width
+                                                         for port in self.inputs}:
+            fail("input-ports", "graph.inputs", "reordered ports must keep the same widths")
+
+    def with_reordered_inputs(self, digest: str) -> Graph | None:
+        """Recover a graph equivalent to this one whose declared input order has `digest`.
+
+        The name, widths, nodes and outputs are identical; only the order of
+        the `inputs` array differs. Returns None when the stored identity does
+        not correspond to any ordering of these same ports, or when the port
+        count is too large to search exhaustively.
+        """
+        count = 1
+        for index in range(2, len(self.inputs) + 1):
+            count *= index
+        if count > MAX_INPUT_ORDERINGS:
+            return None
+        document = self.to_dict()
+        for order in permutations(range(len(self.inputs))):
+            candidate = tuple(self.inputs[index] for index in order)
+            document["inputs"] = [port.to_dict() for port in candidate]
+            if content_digest(document) == digest:
+                widths = {port.name: port.width for port in candidate}
+                widths.update({node.name: self.widths[node.name] for node in self.nodes})
+                return Graph(self.name, candidate, self.nodes, self.outputs,
+                             MappingProxyType(widths), digest)
+        return None
+
+
+def reconcile_graph(source: Graph, stored_digest: str,
+                    stored_inputs: tuple[Port, ...] | None = None,
+                    *, location: str = "calibration") -> Graph:
+    """Return the graph whose identity matches stored calibration evidence.
+
+    A stored digest may have been produced by a source that declared the same
+    input ports in a different order. Execution already binds inputs by name,
+    so such a graph executes identically. The returned graph keeps the stored
+    declaration order, which is what reports and compiled models must agree
+    with. Any difference other than input declaration order is rejected.
+    """
+    if source.digest == stored_digest:
+        return source
+    recovered = source.with_reordered_inputs(stored_digest)
+    if recovered is None:
+        fail("graph-identity", location, "statistics belong to a different graph")
+    if stored_inputs is not None and recovered.inputs != stored_inputs:
+        fail("graph-identity", location, "stored input ports disagree with the graph")
+    return recovered

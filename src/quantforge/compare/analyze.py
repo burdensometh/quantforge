@@ -9,7 +9,7 @@ from typing import Any, Iterable, Mapping
 from ..calibrate import Calibration
 from ..calibrate.coverage import project
 from ..graph.contracts import fail, finite
-from ..graph.model import Graph
+from ..graph.model import Graph, reconcile_graph
 from ..kernel import Runner, Saturation
 from ..quant import IntModel
 from .metrics import ErrorBuffer
@@ -17,15 +17,27 @@ from .reference import float_reference, integer_reference
 from .report import LayerReport, Report
 
 
-def check_pair(graph: Graph, model: IntModel) -> None:
+def bind_graph(graph: Graph, model: IntModel) -> Graph:
+    """Return the source graph expressed in the model's stored identity.
+
+    The model was compiled from a graph with a fixed input declaration order.
+    A source that only reorders those same ports is the same graph for
+    name-bound execution, so it is accepted and mapped back to the stored
+    order; any other difference is rejected.
+    """
     if graph.digest != model.graph_digest:
-        fail("graph-identity", "comparison", "integer model belongs to a different graph")
+        graph = reconcile_graph(graph, model.graph_digest, model.inputs, location="comparison")
     if graph.inputs != model.inputs or graph.outputs != model.outputs or graph.widths != model.widths:
         fail("shape", "comparison", "graph and integer model declare different endpoints")
     expected = tuple((node.name, node.op, node.inputs) for node in graph.nodes)
     actual = tuple((node.name, node.op, node.inputs) for node in model.nodes)
     if expected != actual:
         fail("topology", "comparison", "integer model diverges from source topology")
+    return graph
+
+
+def check_pair(graph: Graph, model: IntModel) -> None:
+    bind_graph(graph, model)
 
 
 def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, float]:
@@ -42,7 +54,7 @@ def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, flo
 
 def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
             limits: Mapping[str, float] | None = None, calibration: Calibration | None = None) -> Report:
-    check_pair(graph, model)
+    graph = bind_graph(graph, model)
     budgets = _validate_limits(limits or {}, graph)
     coverage = None
     if calibration is not None:
