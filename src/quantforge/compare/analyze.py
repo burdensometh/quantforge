@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from ..calibrate import Calibration
 from ..calibrate.coverage import project
@@ -12,7 +12,7 @@ from ..graph.contracts import fail, finite
 from ..graph.model import Graph
 from ..kernel import Runner, Saturation
 from ..quant import IntModel
-from .metrics import ErrorBuffer
+from .metrics import StreamingErrorAccumulator, chunk_rows as validate_chunk_rows
 from .reference import float_reference, integer_reference
 from .report import LayerReport, Report
 
@@ -40,37 +40,116 @@ def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, flo
     return result
 
 
-def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
-            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None) -> Report:
+class _ComparisonState:
+    """Per-comparison scalar state. No per-sample arrays are retained."""
+
+    def __init__(self, graph: Graph, model: IntModel, budgets: Mapping[str, float],
+                 coverage: tuple | None) -> None:
+        self.graph = graph
+        self.model = model
+        self.budgets = budgets
+        self.coverage = coverage
+        self.names = model.signal_names
+        self.errors = {name: StreamingErrorAccumulator() for name in self.names}
+        self.saturation = {name: Saturation() for name in self.names}
+        self.samples_seen = 0
+
+    def observe(self, floated: Mapping[str, tuple[float, ...]], integer: Any) -> None:
+        assert integer.trace is not None
+        for name in self.names:
+            scaled = tuple(value * self.model.scales[name] for value in integer.trace[name])
+            self.errors[name].add(floated[name], scaled, f"comparison.{name}")
+            self.saturation[name] = self.saturation[name].merge(integer.saturation[name])
+        self.samples_seen += 1
+
+    def report(self) -> Report:
+        layers = []
+        for name in self.names:
+            metrics = self.errors[name].finish()
+            limit = self.budgets.get(name)
+            violation = (limit is not None and metrics.maximum is not None
+                         and metrics.maximum > limit)
+            layers.append(LayerReport(name, self.graph.widths[name], name in self.graph.outputs,
+                                      metrics, self.saturation[name], limit, violation))
+        return Report(self.graph.digest, self.model.digest, self.samples_seen,
+                      tuple(layers), self.coverage)
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonProgress:
+    """A readable report over every sample observed so far."""
+
+    samples: int
+    batch_rows: int
+    report: Report
+
+    @property
+    def passed(self) -> bool:
+        return self.report.passed
+
+
+def stream_compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
+                   limits: Mapping[str, float] | None = None,
+                   calibration: Calibration | None = None,
+                   chunk_rows: int | None = None) -> Iterator[ComparisonProgress]:
+    """Stream layer traces in bounded row batches and yield a report per batch.
+
+    The runner delivers at most ``chunk_rows`` traced rows at a time and each
+    batch is released before the next is fetched, so the comparison's extra
+    working set never grows with the total sample count. Statistics are merged
+    through fixed-size scalar accumulators, hence the batch cap changes neither
+    the reported numbers nor any pass/fail verdict. An empty stream yields one
+    progress object carrying empty observations. If the input tail fails, the
+    progress objects already yielded stay valid and readable.
+    """
     check_pair(graph, model)
+    cap = validate_chunk_rows(chunk_rows)
     budgets = _validate_limits(limits or {}, graph)
     coverage = None
     if calibration is not None:
         if calibration.digest != model.calibration_digest:
             fail("calibration-identity", "comparison", "selected statistics did not compile the model")
         coverage = project(graph, calibration)
+    state = _ComparisonState(graph, model, budgets, coverage)
     runner = Runner(model)
-    names = model.signal_names
-    errors = {name: ErrorBuffer() for name in names}
-    saturation = {name: Saturation() for name in names}
-    samples_seen = 0
-    for sample in samples:
-        floated = float_reference(graph, sample)
-        integer = runner.run(sample, trace=True)
-        assert integer.trace is not None
-        for name in names:
-            scaled = tuple(value * model.scales[name] for value in integer.trace[name])
-            errors[name].add(floated[name], scaled, f"comparison.{name}")
-            saturation[name] = saturation[name].merge(integer.saturation[name])
-        samples_seen += 1
-    layers = []
-    for name in names:
-        metrics = errors[name].finish()
-        limit = budgets.get(name)
-        violation = limit is not None and metrics.maximum is not None and metrics.maximum > limit
-        layers.append(LayerReport(name, graph.widths[name], name in graph.outputs,
-                                  metrics, saturation[name], limit, violation))
-    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage)
+    yielded = False
+    if cap == 0:
+        for sample in samples:
+            state.observe(float_reference(graph, sample), runner.run(sample, trace=True))
+        if state.samples_seen:
+            yielded = True
+            yield ComparisonProgress(state.samples_seen, state.samples_seen, state.report())
+    else:
+        floated_rows: list[Mapping[str, tuple[float, ...]]] = []
+
+        def paired() -> Iterator[Any]:
+            for sample in samples:
+                floated_rows.append(float_reference(graph, sample))
+                yield sample
+
+        for batch in runner.iter_batches(paired(), max_rows=cap, trace=True):
+            if len(floated_rows) != len(batch.rows):
+                fail("coverage", "comparison", "batch lost trace rows")
+            for floated, integer in zip(floated_rows, batch.rows, strict=True):
+                state.observe(floated, integer)
+            rows = len(batch.rows)
+            floated_rows.clear()
+            yielded = True
+            yield ComparisonProgress(state.samples_seen, rows, state.report())
+    if not yielded:
+        yield ComparisonProgress(0, 0, state.report())
+
+
+def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
+            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None,
+            chunk_rows: int | None = None) -> Report:
+    """Compare source and integer traces, optionally in bounded row batches."""
+    progress: ComparisonProgress | None = None
+    for progress in stream_compare(graph, model, samples, limits=limits,
+                                   calibration=calibration, chunk_rows=chunk_rows):
+        pass
+    assert progress is not None
+    return progress.report
 
 
 @dataclass(frozen=True, slots=True)

@@ -51,6 +51,8 @@ def _parser() -> argparse.ArgumentParser:
     score.add_argument("samples", type=Path)
     score.add_argument("--calibration", type=Path)
     score.add_argument("--limits", type=Path, help="JSON object of absolute limits by signal")
+    score.add_argument("--chunk-rows", type=int, default=None,
+                       help="max traced rows per batch; bounds comparison working set")
     score.add_argument("-o", "--output", type=Path)
 
     verify = commands.add_parser("audit-integer", help="compare integer traces with the scalar reference")
@@ -116,7 +118,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             from .workflow import _different_paths
             _different_paths((args.limits,), args.output)
         report = compare_file(args.graph, args.model, args.samples, args.output, limits=limits,
-                              calibration_path=args.calibration)
+                              calibration_path=args.calibration, chunk_rows=args.chunk_rows)
         return {"digest": report.digest, "payload": report.to_dict()}, 0 if report.passed else 3
     if args.command == "audit-integer":
         audit = audit_file(args.model, args.samples, codes=args.codes)

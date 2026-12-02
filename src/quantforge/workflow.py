@@ -73,7 +73,8 @@ def execute_file(model_path: str | Path, samples_path: str | Path, output: str |
 
 def compare_file(graph_path: str | Path, model_path: str | Path, sample_path: str | Path,
                  output: str | Path | None, *, limits: dict[str, float] | None = None,
-                 calibration_path: str | Path | None = None) -> Report:
+                 calibration_path: str | Path | None = None,
+                 chunk_rows: int | None = None) -> Report:
     inputs = (graph_path, model_path, sample_path)
     if calibration_path is not None:
         inputs += (calibration_path,)
@@ -83,7 +84,7 @@ def compare_file(graph_path: str | Path, model_path: str | Path, sample_path: st
     model = load_model(model_path)
     calibration = None if calibration_path is None else load_calibration(calibration_path, graph)
     report = compare(graph, model, (sample.inputs for sample in read_samples(sample_path)),
-                     limits=limits, calibration=calibration)
+                     limits=limits, calibration=calibration, chunk_rows=chunk_rows)
     if output is not None:
         save_report(output, report)
     return report

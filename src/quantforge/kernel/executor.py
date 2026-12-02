@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from ..graph.contracts import fail, integer
 from ..graph.execute import bind_inputs
@@ -100,3 +100,31 @@ class Runner:
             for name, evidence in row.saturation.items():
                 merged[name] = merged[name].merge(evidence)
         return IntBatch(self.model.digest, rows, MappingProxyType(merged))
+
+    def iter_batches(self, inputs: Iterable[Any], *, max_rows: int,
+                     trace: bool = False, codes: bool = False) -> Iterator[IntBatch]:
+        """Yield per-layer traces in batches capped at ``max_rows`` rows.
+
+        Each yielded :class:`IntBatch` holds at most ``max_rows`` rows and is
+        released as soon as the caller advances, so callers processing a long
+        stream keep their extra working set bounded by the cap rather than by
+        the total sample count. An empty stream yields no batches.
+        """
+        if type(max_rows) is not int or max_rows < 1:
+            fail("bounds", "iter-batches.max-rows", "expected a positive integer batch row cap")
+        execute = self.run_codes if codes else self.run
+        pending: list[IntRun] = []
+        for row in inputs:
+            pending.append(execute(row, trace=trace))
+            if len(pending) >= max_rows:
+                yield self._batch(pending)
+                pending = []
+        if pending:
+            yield self._batch(pending)
+
+    def _batch(self, rows: list[IntRun]) -> IntBatch:
+        merged = {key: Saturation() for key in self.model.signal_names}
+        for row in rows:
+            for name, evidence in row.saturation.items():
+                merged[name] = merged[name].merge(evidence)
+        return IntBatch(self.model.digest, tuple(rows), MappingProxyType(merged))

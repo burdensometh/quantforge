@@ -26,6 +26,13 @@ integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
 output path. Inspect an existing artifact with `quantforge inspect`.
 
+`quantforge compare --chunk-rows N` streams per-layer traces in batches of
+at most N rows, keeping the comparison working set bounded by the cap
+instead of the total sample count. The cap never changes the reported
+maximum, mean, RMS, saturation or threshold verdict; an empty feed still
+produces the empty-observation report. The Python API mirrors this with
+`compare(..., chunk_rows=N)` and the per-batch `stream_compare` generator.
+
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width
@@ -43,7 +50,10 @@ Compilation requires a frozen calibration containing a sample.
 
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
-workload benchmark with `python3 benchmarks/workload.py`.
+workload benchmark with `python3 benchmarks/workload.py`, and the
+bounded-working-set comparison benchmark (grows the sample count on one
+graph and checks the numbers against an exact-fraction full-population
+reference) with `python3 benchmarks/streaming_workset.py`.
 Use `python3 -m unittest discover -s tests -v` for the full suite.
 
 ## Read-only diagnostics
