@@ -43,6 +43,8 @@ class CalibrationSession:
         previous = self._state
         if previous.frozen:
             fail("frozen", sample.location, "start a new session to observe more samples")
+        if previous.supplement is not None:
+            return self._observe_supplement(previous, sample, hook)
         run = evaluate(self.graph, sample.inputs)
         bound = {port.name: run.signals[port.name] for port in self.graph.inputs}
         incoming = sample_digest(sample.reference, bound)
@@ -53,6 +55,30 @@ class CalibrationSession:
         candidate = replace(previous, samples=previous.samples + 1,
                             prefix=extend_prefix(previous.prefix, incoming),
                             signals=MappingProxyType(signals))
+        if hook is not None:
+            hook("before-sample-acceptance", candidate, sample)
+        return self._replace(candidate)
+
+    def _observe_supplement(self, previous: Calibration, sample: Sample,
+                            hook: ObserveHook | None) -> Calibration:
+        supplement = previous.supplement
+        assert supplement is not None
+        extended = supplement.extended
+        run = evaluate(self.graph, sample.inputs)
+        bound = {port.name: run.signals[port.name] for port in self.graph.inputs}
+        incoming = sample_digest(sample.reference, bound)
+        signals = {
+            name: (previous.signals[name].merge(Range.observe(run.signals[name]))
+                   if name in extended else previous.signals[name])
+            for name in self.graph.signal_names
+        }
+        assert previous.rows is not None
+        rows = {name: previous.rows[name] + (name in extended)
+                for name in self.graph.signal_names}
+        candidate = replace(previous, samples=previous.samples + 1,
+                            prefix=extend_prefix(previous.prefix, incoming),
+                            signals=MappingProxyType(signals),
+                            rows=MappingProxyType(rows))
         if hook is not None:
             hook("before-sample-acceptance", candidate, sample)
         return self._replace(candidate)

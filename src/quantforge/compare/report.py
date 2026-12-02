@@ -120,8 +120,6 @@ class Report:
             for layer, item in zip(layers, coverage, strict=True):
                 if (item.signal, item.width, item.output) != (layer.name, layer.width, layer.output):
                     fail("coverage", coverage_path, "comparison and calibration signal layouts differ")
-            if len({entry.samples for entry in coverage}) != 1:
-                fail("coverage", coverage_path, "calibration row counts differ")
         result = cls(graph, model, samples, layers, coverage)
         if boolean(obj["passed"], member(location, "passed")) != result.passed:
             fail("verdict", location, "pass flag disagrees with report evidence")

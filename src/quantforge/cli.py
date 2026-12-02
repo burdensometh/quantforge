@@ -33,6 +33,12 @@ def _parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--checkpoint", action="store_true", help="persist each accepted row")
     calibrate.add_argument("--resume", action="store_true", help="append fresh rows to an open checkpoint")
     calibrate.add_argument("--keep-open", action="store_true", help="leave a checkpoint collecting")
+    calibrate.add_argument("--supplement", type=Path, metavar="FROZEN",
+                           help="extend a frozen calibration instead of starting fresh")
+    calibrate.add_argument("--outputs", action="append", metavar="SIGNAL",
+                           help="declared output whose exclusive ancestors may grow")
+    calibrate.add_argument("--generation", metavar="DIGEST",
+                           help="frozen base the supplement must descend from")
 
     compile_graph = commands.add_parser("compile", help="write a portable v1 int8 model")
     compile_graph.add_argument("graph", type=Path)
@@ -99,9 +105,15 @@ def _inspect(args: argparse.Namespace) -> dict[str, Any]:
 
 def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "calibrate":
+        outputs = None if args.outputs is None else tuple(args.outputs)
         state = calibrate_file(args.graph, args.samples, args.output, checkpoint=args.checkpoint,
-                               resume=args.resume, keep_open=args.keep_open)
-        return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
+                               resume=args.resume, keep_open=args.keep_open,
+                               base=args.supplement, outputs=outputs,
+                               generation=args.generation)
+        result = {"digest": state.digest, "status": state.status, "samples": state.samples}
+        if state.supplement is not None:
+            result["supplement"] = state.supplement.to_dict()
+        return result, 0
     if args.command == "compile":
         compiled = compile_file(args.graph, args.calibration, args.output)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0

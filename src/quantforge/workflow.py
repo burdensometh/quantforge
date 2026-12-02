@@ -30,15 +30,26 @@ def _different_paths(inputs: tuple[str | Path, ...], output: str | Path) -> None
 
 def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str | Path, *,
                    checkpoint: bool = False, resume: bool = False,
-                   keep_open: bool = False) -> Calibration:
-    _different_paths((graph_path, samples_path), output)
+                   keep_open: bool = False, base: str | Path | None = None,
+                   outputs: tuple[str, ...] | None = None,
+                   generation: str | None = None) -> Calibration:
+    supplement = base is not None or outputs is not None
+    inputs: tuple[str | Path, ...] = (graph_path, samples_path)
+    if base is not None:
+        inputs += (base,)
+    _different_paths(inputs, output)
+    if supplement and not (checkpoint and keep_open):
+        fail("argument", "calibrate", "a supplement requires --checkpoint --keep-open")
     if resume and not checkpoint:
         fail("argument", "calibrate", "resume requires a checkpoint")
     if keep_open and not checkpoint:
         fail("argument", "calibrate", "keep-open requires a checkpoint")
+    if generation is not None and not resume:
+        fail("argument", "calibrate", "--generation only applies when resuming")
     graph = load_graph(graph_path)
     if checkpoint:
-        session = open_checkpoint(output, graph, resume=resume)
+        session = open_checkpoint(output, graph, resume=resume, base=base, outputs=outputs,
+                                  generation=generation)
     else:
         session = CalibrationSession(graph)
     session.observe_all(read_samples(samples_path))

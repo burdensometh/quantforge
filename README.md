@@ -41,6 +41,14 @@ selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.
 
+To extend a frozen calibration locally, start a supplement checkpoint with
+`--supplement FROZEN --outputs SIGNAL` on a new file. Only the selected
+output and its exclusive ancestors accumulate the new rows; graph inputs,
+shared ancestors and unselected branches keep their frozen range and
+count. The base file is untouched, so both generations stay compilable and
+replayable. Resume with `--generation FROZEN_DIGEST`; a differing topology
+or Dense weight block is refused.
+
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
 workload benchmark with `python3 benchmarks/workload.py`.
