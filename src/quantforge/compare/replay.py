@@ -73,6 +73,10 @@ def _metrics(expected: LayerReport, actual: LayerReport, differences: _Differenc
     differences.compare(f"{path}.violated", expected.violated, actual.violated)
     differences.mapping(f"{path}.error", expected.errors.to_dict(), actual.errors.to_dict())
     differences.mapping(f"{path}.saturation", expected.saturation.to_dict(), actual.saturation.to_dict())
+    if expected.relative is None or actual.relative is None:
+        differences.compare(f"{path}.relative", expected.relative, actual.relative)
+    else:
+        differences.mapping(f"{path}.relative", expected.relative.to_dict(), actual.relative.to_dict())
 
 
 def _compare_runs(previous: ExecutionRecord, current: ExecutionRecord,
@@ -101,8 +105,11 @@ def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sa
         execution.check_model(model)
     inputs = tuple(sample.inputs for sample in samples)
     limits = {layer.name: layer.limit for layer in recorded.layers if layer.limit is not None}
+    relative_limits = recorded.relative_limits
     coverage = calibration if recorded.coverage is not None else None
-    fresh = compare(graph, model, inputs, limits=limits, calibration=coverage)
+    fresh = compare(graph, model, inputs, limits=limits, calibration=coverage,
+                    relative_floor=recorded.relative_floor,
+                    relative_limits=relative_limits if recorded.relative_floor is not None else None)
     differences = _Differences(max_differences)
     differences.compare("report.samples", recorded.samples, fresh.samples)
     differences.compare("report.passed", recorded.passed, fresh.passed)

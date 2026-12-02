@@ -51,6 +51,10 @@ def _parser() -> argparse.ArgumentParser:
     score.add_argument("samples", type=Path)
     score.add_argument("--calibration", type=Path)
     score.add_argument("--limits", type=Path, help="JSON object of absolute limits by signal")
+    score.add_argument("--relative-floor", type=float,
+                       help="positive denominator floor enabling relative error statistics")
+    score.add_argument("--relative-limits", type=Path,
+                       help="JSON object of relative limits by signal, requires --relative-floor")
     score.add_argument("-o", "--output", type=Path)
 
     verify = commands.add_parser("audit-integer", help="compare integer traces with the scalar reference")
@@ -112,11 +116,18 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         limits = None if args.limits is None else read_document(args.limits)
         if limits is not None and not isinstance(limits, dict):
             fail("type", "limits", "expected an object")
-        if args.output is not None and args.limits is not None:
+        relative_limits = None if args.relative_limits is None else read_document(args.relative_limits)
+        if relative_limits is not None and not isinstance(relative_limits, dict):
+            fail("type", "relative-limits", "expected an object")
+        if args.output is not None:
             from .workflow import _different_paths
-            _different_paths((args.limits,), args.output)
+            sources = tuple(path for path in (args.limits, args.relative_limits)
+                            if path is not None)
+            _different_paths(sources, args.output)
         report = compare_file(args.graph, args.model, args.samples, args.output, limits=limits,
-                              calibration_path=args.calibration)
+                              calibration_path=args.calibration,
+                              relative_floor=args.relative_floor,
+                              relative_limits=relative_limits)
         return {"digest": report.digest, "payload": report.to_dict()}, 0 if report.passed else 3
     if args.command == "audit-integer":
         audit = audit_file(args.model, args.samples, codes=args.codes)

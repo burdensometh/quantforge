@@ -12,9 +12,9 @@ from ..graph.contracts import fail, finite
 from ..graph.model import Graph
 from ..kernel import Runner, Saturation
 from ..quant import IntModel
-from .metrics import ErrorBuffer
+from .metrics import ErrorBuffer, check_floor
 from .reference import float_reference, integer_reference
-from .report import LayerReport, Report
+from .report import LayerReport, RelativeReport, Report
 
 
 def check_pair(graph: Graph, model: IntModel) -> None:
@@ -28,22 +28,33 @@ def check_pair(graph: Graph, model: IntModel) -> None:
         fail("topology", "comparison", "integer model diverges from source topology")
 
 
-def _validate_limits(limits: Mapping[str, float], graph: Graph) -> dict[str, float]:
+def _validate_limits(limits: Mapping[str, float], graph: Graph,
+                     label: str = "limits") -> dict[str, float]:
     result = {}
     for name, value in limits.items():
         if name not in graph.widths:
-            fail("reference", "limits", f"unknown signal {name}")
-        limit = finite(value, f"limits.{name}")
+            fail("reference", label, f"unknown signal {name}")
+        limit = finite(value, f"{label}.{name}")
         if limit < 0:
-            fail("limit", f"limits.{name}", "limit must be nonnegative")
+            fail("limit", f"{label}.{name}", "limit must be nonnegative")
         result[name] = limit
     return result
 
 
 def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
-            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None) -> Report:
+            limits: Mapping[str, float] | None = None, calibration: Calibration | None = None,
+            relative_floor: float | None = None,
+            relative_limits: Mapping[str, float] | None = None) -> Report:
     check_pair(graph, model)
     budgets = _validate_limits(limits or {}, graph)
+    relative_budgets: dict[str, float] | None = None
+    floor: float | None = None
+    if relative_limits is not None:
+        relative_budgets = _validate_limits(relative_limits, graph, "relative_limits")
+    if relative_floor is not None:
+        floor = check_floor(relative_floor, "relative_floor")
+    if floor is None and relative_budgets is not None:
+        fail("relative", "relative_floor", "relative limits require a positive floor")
     coverage = None
     if calibration is not None:
         if calibration.digest != model.calibration_digest:
@@ -51,7 +62,7 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
         coverage = project(graph, calibration)
     runner = Runner(model)
     names = model.signal_names
-    errors = {name: ErrorBuffer() for name in names}
+    errors = {name: ErrorBuffer(floor) for name in names}
     saturation = {name: Saturation() for name in names}
     samples_seen = 0
     for sample in samples:
@@ -68,9 +79,16 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
         metrics = errors[name].finish()
         limit = budgets.get(name)
         violation = limit is not None and metrics.maximum is not None and metrics.maximum > limit
+        relative = None
+        if floor is not None:
+            relative_errors = errors[name].finish_relative()
+            relative_limit = None if relative_budgets is None else relative_budgets.get(name)
+            relative_violation = (relative_limit is not None and relative_errors.maximum is not None
+                                  and relative_errors.maximum > relative_limit)
+            relative = RelativeReport(relative_errors, relative_limit, relative_violation)
         layers.append(LayerReport(name, graph.widths[name], name in graph.outputs,
-                                  metrics, saturation[name], limit, violation))
-    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage)
+                                  metrics, saturation[name], limit, violation, relative))
+    return Report(graph.digest, model.digest, samples_seen, tuple(layers), coverage, floor)
 
 
 @dataclass(frozen=True, slots=True)

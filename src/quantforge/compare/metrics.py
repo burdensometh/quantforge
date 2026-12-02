@@ -1,5 +1,5 @@
 
-"""Absolute error aggregates used by v1 reports."""
+"""Absolute and optional relative error aggregates used by reports."""
 
 from __future__ import annotations
 
@@ -44,11 +44,44 @@ class ErrorStats:
         return cls(size, maximum, mean, root)
 
 
-class ErrorBuffer:
-    """Collect absolute errors to produce consistent batch aggregates."""
+def _aggregate(items: list[float]) -> ErrorStats:
+    count = len(items)
+    if not count:
+        return ErrorStats(0, None, None, None)
+    maximum = max(items)
+    if maximum == 0:
+        return ErrorStats(count, 0.0, 0.0, 0.0)
+    scaled = [value / maximum for value in items]
+    average = math.fsum(scaled) / count
+    energy = math.fsum(value * value for value in scaled) / count
+    return ErrorStats(count, maximum, maximum * average, maximum * math.sqrt(energy))
 
-    def __init__(self) -> None:
+
+def check_floor(value: Any, location: str) -> float:
+    floor = finite(value, location)
+    if floor <= 0:
+        fail("limit", location, "relative floor must be positive")
+    return floor
+
+
+class ErrorBuffer:
+    """Collect absolute errors, and relative errors when a floor is given.
+
+    A relative error divides the absolute error by the larger of the
+    floating reference magnitude and the caller-supplied positive floor.
+    """
+
+    def __init__(self, floor: float | None = None) -> None:
         self._items: list[float] = []
+        self._relative: list[float] | None = None
+        self._floor = floor
+        if floor is not None:
+            self._floor = check_floor(floor, "comparison.relative_floor")
+            self._relative = []
+
+    @property
+    def relative(self) -> bool:
+        return self._relative is not None
 
     def add(self, reference: Vector, candidate: Vector, location: str) -> None:
         if len(reference) != len(candidate):
@@ -58,15 +91,17 @@ class ErrorBuffer:
             if not math.isfinite(delta):
                 fail("error-overflow", location, "absolute error cannot be represented")
             self._items.append(delta)
+            if self._relative is not None:
+                assert self._floor is not None
+                scaled = delta / max(abs(expected), self._floor)
+                if not math.isfinite(scaled):
+                    fail("error-overflow", location, "relative error cannot be represented")
+                self._relative.append(scaled)
 
     def finish(self) -> ErrorStats:
-        count = len(self._items)
-        if not count:
-            return ErrorStats(0, None, None, None)
-        maximum = max(self._items)
-        if maximum == 0:
-            return ErrorStats(count, 0.0, 0.0, 0.0)
-        scaled = [value / maximum for value in self._items]
-        average = math.fsum(scaled) / count
-        energy = math.fsum(value * value for value in scaled) / count
-        return ErrorStats(count, maximum, maximum * average, maximum * math.sqrt(energy))
+        return _aggregate(self._items)
+
+    def finish_relative(self) -> ErrorStats:
+        if self._relative is None:
+            fail("relative", "comparison", "relative errors were not collected")
+        return _aggregate(self._relative)

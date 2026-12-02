@@ -1,5 +1,5 @@
 
-"""Typed v1 report and compatibility with frozen model and calibration."""
+"""Typed report (v1 absolute, v2 with optional relative errors) and compatibility."""
 
 from __future__ import annotations
 
@@ -17,9 +17,40 @@ from ..kernel import Saturation
 from ..portable.execution import read_saturation
 from ..portable.io import WriteHook, read_envelope, write_envelope
 from ..quant import IntModel
-from .metrics import ErrorStats
+from .metrics import ErrorStats, check_floor
 
 REPORT = "quantforge.comparison"
+REPORT_VERSION = 2
+
+
+@dataclass(frozen=True, slots=True)
+class RelativeReport:
+    errors: ErrorStats
+    limit: float | None
+    violated: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "errors": self.errors.to_dict(),
+            "limit": self.limit,
+            "violated": self.violated,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any, location: str,
+                  denominators: int) -> RelativeReport:
+        obj = fields(value, location, {"errors", "limit", "violated"})
+        errors = ErrorStats.from_dict(obj["errors"], member(location, "errors"))
+        if errors.values != denominators:
+            fail("coverage", location, "relative and absolute denominators differ")
+        limit = None if obj["limit"] is None else finite(obj["limit"], member(location, "limit"))
+        if limit is not None and limit < 0:
+            fail("limit", member(location, "limit"), "limit must be nonnegative")
+        violated = boolean(obj["violated"], member(location, "violated"))
+        expected = limit is not None and errors.maximum is not None and errors.maximum > limit
+        if violated != expected:
+            fail("limit", location, "violation flag disagrees with measured maximum and limit")
+        return cls(errors, limit, violated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,9 +62,10 @@ class LayerReport:
     saturation: Saturation
     limit: float | None
     violated: bool
+    relative: RelativeReport | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, *, version: int = 1) -> dict[str, Any]:
+        result = {
             "id": self.name,
             "width": self.width,
             "output": self.output,
@@ -42,11 +74,18 @@ class LayerReport:
             "limit": self.limit,
             "violated": self.violated,
         }
+        if version >= 2:
+            if self.relative is None:
+                fail("relative", self.name, "relative statistics are required in a v2 report")
+            result["relative"] = self.relative.to_dict()
+        return result
 
     @classmethod
-    def from_dict(cls, value: Any, location: str) -> LayerReport:
-        obj = fields(value, location, {"id", "width", "output", "errors", "saturation",
-                                       "limit", "violated"})
+    def from_dict(cls, value: Any, location: str, *, version: int = 1) -> LayerReport:
+        required = {"id", "width", "output", "errors", "saturation", "limit", "violated"}
+        if version >= 2:
+            required.add("relative")
+        obj = fields(value, location, required)
         name = identifier(obj["id"], member(location, "id"))
         size = width(obj["width"], member(location, "width"))
         output = boolean(obj["output"], member(location, "output"))
@@ -61,7 +100,11 @@ class LayerReport:
             fail("limit", location, "violation flag disagrees with measured maximum and limit")
         if errors.values != saturation.values:
             fail("coverage", location, "error and saturation denominators differ")
-        return cls(name, size, output, errors, saturation, limit, violated)
+        relative = None
+        if version >= 2:
+            relative = RelativeReport.from_dict(obj["relative"], member(location, "relative"),
+                                                errors.values)
+        return cls(name, size, output, errors, saturation, limit, violated, relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +114,11 @@ class Report:
     samples: int
     layers: tuple[LayerReport, ...]
     coverage: tuple[Coverage, ...] | None
+    relative_floor: float | None = None
+
+    @property
+    def version(self) -> int:
+        return 1 if self.relative_floor is None else REPORT_VERSION
 
     @property
     def digest(self) -> str:
@@ -78,39 +126,51 @@ class Report:
 
     @property
     def passed(self) -> bool:
-        return self.samples > 0 and all(not layer.violated for layer in self.layers)
+        return self.samples > 0 and all(not layer.violated and
+                                        (layer.relative is None or not layer.relative.violated)
+                                        for layer in self.layers)
 
     @property
     def violations(self) -> tuple[str, ...]:
-        return tuple(layer.name for layer in self.layers if layer.violated)
+        return tuple(layer.name for layer in self.layers
+                     if layer.violated or (layer.relative is not None and layer.relative.violated))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "graph_digest": self.graph_digest,
             "model_digest": self.model_digest,
             "samples": self.samples,
             "passed": self.passed,
-            "layers": [layer.to_dict() for layer in self.layers],
+            "layers": [layer.to_dict(version=self.version) for layer in self.layers],
             "coverage": None if self.coverage is None else [item.to_dict() for item in self.coverage],
         }
+        if self.version >= 2:
+            result["relative_floor"] = self.relative_floor
+        return result
 
     @classmethod
-    def from_dict(cls, value: Any) -> Report:
+    def from_dict(cls, value: Any, *, version: int = 1) -> Report:
         location = "comparison"
-        obj = fields(value, location, {"graph_digest", "model_digest", "samples", "passed",
-                                       "layers", "coverage"})
+        required = {"graph_digest", "model_digest", "samples", "passed", "layers", "coverage"}
+        if version >= 2:
+            required.add("relative_floor")
+        obj = fields(value, location, required)
         graph = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         model = digest_text(obj["model_digest"], member(location, "model_digest"))
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
         layers_path = member(location, "layers")
         raw_layers = array(obj["layers"], layers_path, minimum=1)
-        layers = tuple(LayerReport.from_dict(entry, member(layers_path, index))
+        layers = tuple(LayerReport.from_dict(entry, member(layers_path, index), version=version)
                        for index, entry in enumerate(raw_layers))
         unique(tuple(layer.name for layer in layers), layers_path)
         if any(layer.errors.values != layer.width * samples for layer in layers):
             fail("coverage", layers_path, "layer denominator disagrees with report samples")
         if not any(layer.output for layer in layers):
             fail("coverage", layers_path, "report has no output signal")
+        relative_floor = None
+        if version >= 2:
+            relative_floor = check_floor(obj["relative_floor"],
+                                         member(location, "relative_floor"))
         coverage = None
         if obj["coverage"] is not None:
             coverage_path = member(location, "coverage")
@@ -122,7 +182,7 @@ class Report:
                     fail("coverage", coverage_path, "comparison and calibration signal layouts differ")
             if len({entry.samples for entry in coverage}) != 1:
                 fail("coverage", coverage_path, "calibration row counts differ")
-        result = cls(graph, model, samples, layers, coverage)
+        result = cls(graph, model, samples, layers, coverage, relative_floor)
         if boolean(obj["passed"], member(location, "passed")) != result.passed:
             fail("verdict", location, "pass flag disagrees with report evidence")
         return result
@@ -144,10 +204,17 @@ class Report:
         if self.coverage != project(graph, stats):
             fail("coverage", "comparison", "report coverage differs from calibration")
 
+    @property
+    def relative_limits(self) -> dict[str, float]:
+        return {layer.name: layer.relative.limit for layer in self.layers
+                if layer.relative is not None and layer.relative.limit is not None}
+
 
 def load_report(path: str | Path, model: IntModel | None = None) -> Report:
-    env = read_envelope(path, REPORT)
-    report = Report.from_dict(env.payload)
+    env = read_envelope(path, REPORT, max_version=REPORT_VERSION)
+    report = Report.from_dict(env.payload, version=env.version)
+    if report.version != env.version:
+        fail("canonical-form", str(path), "report schema disagrees with the envelope version")
     if report.digest != env.digest:
         fail("canonical-form", str(path), "report requires canonical numeric values")
     if model is not None:
@@ -156,4 +223,4 @@ def load_report(path: str | Path, model: IntModel | None = None) -> Report:
 
 
 def save_report(path: str | Path, report: Report, *, hook: WriteHook | None = None) -> str:
-    return write_envelope(path, REPORT, report.to_dict(), hook=hook)
+    return write_envelope(path, REPORT, report.to_dict(), hook=hook, version=report.version)

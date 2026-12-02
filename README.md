@@ -24,7 +24,11 @@ The module entry point is `python3 -m quantforge`. CLI output is JSON on
 stdout. Exit 2 denotes invalid inputs or an I/O error. The comparison and
 integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
-output path. Inspect an existing artifact with `quantforge inspect`.
+output path. Pass `--relative-floor` to add per-layer relative error
+statistics, and optionally `--relative-limits` for relative thresholds;
+those results are written as report version 2, while a comparison without
+a floor stays the original version 1 absolute report. Inspect an existing
+artifact with `quantforge inspect`.
 
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.

@@ -6,11 +6,13 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from quantforge.calibrate import read_samples
 from quantforge.compare import load_report
+from quantforge.compare.replay import replay
 from quantforge.graph import QuantForgeError
 from quantforge.graph.contracts import content_digest
-from quantforge.portable import load_execution, load_model, save_model
-from quantforge.portable.io import write_document
+from quantforge.portable import load_execution, load_graph, load_model, save_model
+from quantforge.portable.io import read_document, write_document
 from quantforge.workflow import calibrate_file, check_chain, compare_file, compile_file, execute_file
 
 
@@ -105,3 +107,93 @@ class WorkflowTests(unittest.TestCase):
     def test_input_and_output_cannot_alias(self):
         with self.assertRaisesRegex(QuantForgeError, "would replace"):
             execute_file(self.model, EVAL, self.model)
+
+    def test_default_compare_stays_v1_absolute(self):
+        compare_file(GRAPH, self.model, EVAL, self.report, calibration_path=self.cal)
+        envelope = json.loads(self.report.read_bytes())
+        self.assertEqual(envelope["version"], 1)
+        self.assertNotIn("relative_floor", envelope["payload"])
+        self.assertTrue(all("relative" not in layer for layer in envelope["payload"]["layers"]))
+
+    def test_relative_report_records_floor_limits_and_identity(self):
+        limits = self.root / "relative.json"
+        write_document(limits, {"final": 0.5})
+        report = compare_file(GRAPH, self.model, EVAL, self.report, calibration_path=self.cal,
+                              relative_floor=1e-3, relative_limits=read_document(limits))
+        envelope = json.loads(self.report.read_bytes())
+        self.assertEqual(envelope["version"], 2)
+        self.assertEqual(envelope["payload"]["relative_floor"], 1e-3)
+        self.assertEqual(report.relative_floor, 1e-3)
+        final = next(layer for layer in report.layers if layer.name == "final")
+        self.assertIsNotNone(final.relative)
+        self.assertEqual(final.relative.limit, 0.5)
+        self.assertIn("final", report.violations)
+        self.assertFalse(report.passed)
+        reopened = load_report(self.report, self.built)
+        self.assertEqual(reopened.relative_floor, 1e-3)
+        self.assertEqual(reopened.relative_limits, {"final": 0.5})
+        self.assertEqual(reopened.digest, report.digest)
+
+    def test_relative_floor_only_writes_v2_without_limits(self):
+        report = compare_file(GRAPH, self.model, EVAL, self.report, relative_floor=1e-2)
+        self.assertEqual(json.loads(self.report.read_bytes())["version"], 2)
+        self.assertTrue(all(layer.relative is not None for layer in report.layers))
+        self.assertTrue(all(layer.relative.limit is None for layer in report.layers))
+        self.assertEqual(report.relative_limits, {})
+
+    def test_relative_statistics_use_elementwise_denominator(self):
+        zero_row = self.root / "zero.jsonl"
+        zero_row.write_bytes(b'{"features":[0,0,0],"residual":[0,0]}\n')
+        report = compare_file(GRAPH, self.model, zero_row, None, relative_floor=1e-2)
+        features = next(layer for layer in report.layers if layer.name == "features")
+        self.assertIsNotNone(features.relative)
+        self.assertEqual(features.relative.errors.values, features.errors.values)
+        self.assertGreaterEqual(features.relative.errors.maximum, features.errors.maximum)
+
+    def test_empty_relative_report_has_null_statistics(self):
+        empty = FIXTURES / "empty.jsonl"
+        report = compare_file(GRAPH, self.model, empty, self.report, relative_floor=1e-6)
+        self.assertEqual(json.loads(self.report.read_bytes())["version"], 2)
+        for layer in report.layers:
+            self.assertEqual(layer.relative.errors.values, 0)
+            self.assertIsNone(layer.relative.errors.maximum)
+
+    def test_relative_limits_require_positive_floor(self):
+        limits = self.root / "relative.json"
+        write_document(limits, {"final": 0.5})
+        with self.assertRaisesRegex(QuantForgeError, "relative_floor"):
+            compare_file(GRAPH, self.model, EVAL, None, relative_limits=read_document(limits))
+        with self.assertRaisesRegex(QuantForgeError, "positive"):
+            compare_file(GRAPH, self.model, EVAL, None, relative_floor=0)
+
+    def test_relative_replay_detects_floor_drift(self):
+        report = compare_file(GRAPH, self.model, EVAL, self.report, calibration_path=self.cal,
+                              relative_floor=1e-3)
+        envelope = json.loads(self.report.read_bytes())
+        envelope["payload"]["relative_floor"] = 0.25
+        envelope["digest"] = content_digest(envelope["payload"])
+        write_document(self.report, envelope)
+        altered = load_report(self.report, self.built)
+        self.assertEqual(altered.relative_floor, 0.25)
+        replayed = replay(load_graph(GRAPH), self.built, altered, tuple(read_samples(EVAL)),
+                          calibration=self.state, max_differences=1)
+        self.assertFalse(replayed.matched)
+        self.assertEqual(len(replayed.first), 1)
+        self.assertTrue(replayed.first[0].path.endswith(".relative.errors"))
+        self.assertNotEqual(replayed.first[0].recorded, replayed.first[0].replayed)
+
+    def test_relative_limits_reject_unknown_signal(self):
+        with self.assertRaisesRegex(QuantForgeError, "relative_limits"):
+            compare_file(GRAPH, self.model, EVAL, None, relative_floor=1e-3,
+                         relative_limits={"absent": 0.1})
+
+    def test_replay_recomputes_relative_report(self):
+        report = compare_file(GRAPH, self.model, EVAL, self.report, calibration_path=self.cal,
+                              relative_floor=1e-2)
+        fresh = check_chain(GRAPH, self.model, calibration_path=self.cal,
+                            report_path=self.report)
+        self.assertEqual(fresh.report.digest, report.digest)
+        replayed = replay(load_graph(GRAPH), self.built, report,
+                          tuple(read_samples(EVAL)), calibration=self.state)
+        self.assertTrue(replayed.matched, replayed.first)
+
