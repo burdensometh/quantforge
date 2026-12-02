@@ -19,13 +19,18 @@ from .compare.replay import replay
 from .graph.contracts import fail
 from .graph.inspect import inspect_graph
 from .kernel.bounds import preflight
+from .kernel.evidence import collect_rounding_evidence
 from .kernel.witness import explain
 from .portable import load_calibration, load_execution, load_graph, load_model
-from .portable.io import read_document
+from .portable.io import read_document, write_document
 from .quant.diff import diff_models
 
+ROUNDING_COMMANDS = ("rounding-evidence", "evidence", "rounding",
+                     "rounding-stats", "rounding-report")
+
 COMMANDS = ("topology", "review-ranges", "diff-calibration", "diff-model",
-            "explain", "measure", "replay", "scan-feed", "preflight", "audit-compile", "regression")
+            "explain", "measure", "replay", "scan-feed", "preflight", "audit-compile",
+            "regression", *ROUNDING_COMMANDS)
 
 
 def add_diagnostics(commands: _SubParsersAction) -> None:
@@ -99,6 +104,17 @@ def add_diagnostics(commands: _SubParsersAction) -> None:
     verify.add_argument("--audit", action="store_true", help="verify all integer traces")
     verify.add_argument("--max-differences", type=int, default=20)
 
+    rounding = commands.add_parser(
+        "rounding-evidence",
+        aliases=("evidence", "rounding", "rounding-stats", "rounding-report"),
+        help="record the true rounding classes, ratios and saturation events per signal")
+    rounding.add_argument("model", type=Path)
+    rounding.add_argument("samples", type=Path)
+    rounding.add_argument("-o", "--output", type=Path,
+                          help="write the evidence report as a JSON document")
+    rounding.add_argument("--codes", action="store_true",
+                          help="consume pre-encoded int8 vectors; input signals skip rounding")
+
 
 def _sample(path: Path, ordinal: int) -> Any:
     if ordinal < 1:
@@ -122,6 +138,21 @@ def _coordinates(entries: list[str] | None) -> dict[str, tuple[int, ...]] | None
 
 
 def dispatch_diagnostics(args: Namespace) -> tuple[dict[str, Any], int]:
+    if args.command in ROUNDING_COMMANDS:
+        model = load_model(args.model)
+        samples = tuple(read_samples(args.samples))
+        evidence = collect_rounding_evidence(
+            model, (sample.inputs for sample in samples), codes=args.codes)
+        result = {
+            "model_digest": model.digest,
+            "samples": len(samples),
+            "source_codes": args.codes,
+            "rounding": evidence.to_dict(),
+        }
+        output = getattr(args, "output", None)
+        if output is not None:
+            write_document(output, result)
+        return result, 0
     if args.command == "regression":
         graph = load_graph(args.graph)
         previous = load_model(args.previous)

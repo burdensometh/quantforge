@@ -44,6 +44,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("samples", type=Path)
     run.add_argument("-o", "--output", type=Path)
     run.add_argument("--codes", action="store_true", help="consume pre-encoded int8 vectors")
+    run.add_argument("--evidence", "--rounding-evidence", "--with-evidence", "--rounding",
+                     "--rounding-stats", dest="evidence", action="store_true",
+                     help="record per-signal rounding classes, ratios and saturation events")
 
     score = commands.add_parser("compare", help="measure layer error against the floating reference")
     score.add_argument("graph", type=Path)
@@ -92,8 +95,11 @@ def _inspect(args: argparse.Namespace) -> dict[str, Any]:
     model = None if args.model is None else load_model(args.model)
     if args.kind == "execution":
         record = load_execution(args.file, model)
-    else:
-        record = load_report(args.file, model)
+        result = {"digest": record.digest, "payload": record.to_dict()}
+        if record.missing_sections:
+            result["missing_sections"] = list(record.missing_sections)
+        return result
+    record = load_report(args.file, model)
     return {"digest": record.digest, "payload": record.to_dict()}
 
 
@@ -106,7 +112,8 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         compiled = compile_file(args.graph, args.calibration, args.output)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0
     if args.command == "run":
-        run = execute_file(args.model, args.samples, args.output, codes=args.codes)
+        run = execute_file(args.model, args.samples, args.output, codes=args.codes,
+                           evidence=getattr(args, "evidence", False))
         return {"digest": run.digest, "payload": run.to_dict()}, 0
     if args.command == "compare":
         limits = None if args.limits is None else read_document(args.limits)

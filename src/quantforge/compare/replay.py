@@ -51,6 +51,7 @@ class Replay:
     reference_checked: int
     differences: int
     first: tuple[Difference, ...]
+    missing_evidence: tuple[str, ...] = ()
 
     @property
     def matched(self) -> bool:
@@ -65,6 +66,7 @@ class Replay:
             "matched": self.matched,
             "difference_count": self.differences,
             "first_differences": [item.to_dict() for item in self.first],
+            "missing_evidence": list(self.missing_evidence),
         }
 
 
@@ -76,7 +78,7 @@ def _metrics(expected: LayerReport, actual: LayerReport, differences: _Differenc
 
 
 def _compare_runs(previous: ExecutionRecord, current: ExecutionRecord,
-                  model: IntModel, differences: _Differences) -> None:
+                  model: IntModel, differences: _Differences) -> tuple[str, ...]:
     differences.compare("execution.samples", len(previous.rows), len(current.rows))
     for index, (left, right) in enumerate(zip(previous.rows, current.rows), 1):
         for name in model.outputs:
@@ -85,6 +87,17 @@ def _compare_runs(previous: ExecutionRecord, current: ExecutionRecord,
     for name in model.signal_names:
         differences.mapping(f"execution.saturation.{name}", previous.saturation[name].to_dict(),
                             current.saturation[name].to_dict())
+    missing: list[str] = []
+    if previous.rounding is None:
+        # Historical execution records predate rounding evidence; keep reading
+        # them and annotate the missing section instead of failing the replay.
+        missing.append("execution.rounding")
+    elif current.rounding is not None:
+        for name in model.signal_names:
+            differences.mapping(f"execution.rounding.{name}",
+                                previous.rounding.signals[name].to_dict(),
+                                current.rounding.signals[name].to_dict())
+    return tuple(missing)
 
 
 def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sample], *,
@@ -108,9 +121,11 @@ def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sa
     differences.compare("report.passed", recorded.passed, fresh.passed)
     for expected, actual in zip(recorded.layers, fresh.layers, strict=True):
         _metrics(expected, actual, differences)
+    missing_evidence: tuple[str, ...] = ()
     if execution is not None:
-        result = ExecutionRecord.from_batch(Runner(model).run_batch(inputs))
-        _compare_runs(execution, result, model, differences)
+        result = ExecutionRecord.from_batch(
+            Runner(model).run_batch(inputs, evidence=True))
+        missing_evidence = _compare_runs(execution, result, model, differences)
     reference_checked = 0
     if verify_integer:
         audit = audit_integer(model, inputs)
@@ -118,4 +133,5 @@ def replay(graph: Graph, model: IntModel, recorded: Report, samples: Iterable[Sa
         if audit.first_mismatch is not None:
             differences.compare("integer-reference", None, audit.first_mismatch.to_dict())
     return Replay(recorded.digest, None if execution is None else execution.digest,
-                  fresh.samples, reference_checked, differences.count, tuple(differences.kept))
+                  fresh.samples, reference_checked, differences.count, tuple(differences.kept),
+                  missing_evidence)

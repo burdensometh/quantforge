@@ -26,6 +26,16 @@ integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
 output path. Inspect an existing artifact with `quantforge inspect`.
 
+`quantforge run --evidence` (also `--rounding-evidence`) embeds optional
+per-signal rounding evidence in the execution artifact: exact-division,
+positive-tie, negative-tie and other-fractional counts classified from the
+exact pre-rounding ratio, per-class ratios over the signal's actual
+rounding events (`null` when the denominator is zero; `--codes` inputs are
+pre-encoded and contribute no input rounding), plus the existing separate
+strict endpoint saturation counters. The `rounding-evidence` diagnostic
+prints the same evidence for a fresh run. Execution files from older
+versions still load and are annotated with the missing `rounding` section.
+
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width
@@ -55,6 +65,7 @@ Use `python3 -m unittest discover -s tests -v` for the full suite.
 - `preflight` propagates conservative code intervals from inputs through each
   operator. Interval analysis may include values that cannot be attained together.
 - `explain` shows runtime integer operands and Dense accumulators for one row.
+- `rounding-evidence` records per-signal exact-rounding classes and ratios for a feed (`--codes` excludes pre-encoded inputs).
 - `measure` pairs a selected row and layer with both independent references.
 - `audit-compile` checks the compiled scales, coefficients, bias and axis using
   source weights and frozen activation statistics.

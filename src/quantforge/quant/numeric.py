@@ -17,6 +17,39 @@ BIAS_MAX = (1 << 63) - 1
 SCHEME = "symmetric-int8"
 ROUNDING = "nearest-even"
 
+# Classes of the exact pre-rounding rational value.  The classification is
+# always made from the same integer numerator/denominator pair that feeds
+# nearest-even rounding, never from the rounded code or a float approximation.
+ROUND_EXACT = "exact"
+ROUND_TIE_POSITIVE = "tie_positive"
+ROUND_TIE_NEGATIVE = "tie_negative"
+ROUND_FRACTIONAL = "fractional"
+ROUNDING_CLASSES = (ROUND_EXACT, ROUND_TIE_POSITIVE, ROUND_TIE_NEGATIVE, ROUND_FRACTIONAL)
+
+
+def classify_rounding(numerator: int, denominator: int) -> str:
+    """Classify an exact ratio before nearest-even rounding.
+
+    ``exact`` means the ratio is an integer (the division is exact);
+    ``tie_positive``/``tie_negative`` mean the fractional part is exactly
+    one half with the matching sign; ``fractional`` is every other
+    non-integer ratio.  ``denominator`` must be positive.
+    """
+    if type(numerator) is not int or type(denominator) is not int:
+        raise ValueError("rounding classification requires integer numerator and denominator")
+    if denominator <= 0:
+        raise ValueError("denominator must be positive")
+    if numerator % denominator == 0:
+        return ROUND_EXACT
+    remainder = abs(numerator) % denominator
+    if remainder * 2 == denominator:
+        return ROUND_TIE_POSITIVE if numerator > 0 else ROUND_TIE_NEGATIVE
+    return ROUND_FRACTIONAL
+
+
+def classify_fraction(value: Fraction) -> str:
+    return classify_rounding(value.numerator, value.denominator)
+
 
 def scale_value(value: Any, location: str) -> float:
     scale = finite(value, location)

@@ -59,12 +59,14 @@ def compile_file(graph_path: str | Path, calibration_path: str | Path,
 
 
 def execute_file(model_path: str | Path, samples_path: str | Path, output: str | Path | None,
-                 *, codes: bool = False) -> ExecutionRecord:
+                 *, codes: bool = False, evidence: bool = False,
+                 rounding_evidence: bool = False) -> ExecutionRecord:
     if output is not None:
         _different_paths((model_path, samples_path), output)
     model = load_model(model_path)
     runner = Runner(model)
-    batch = runner.run_batch((sample.inputs for sample in read_samples(samples_path)), codes=codes)
+    batch = runner.run_batch((sample.inputs for sample in read_samples(samples_path)),
+                             codes=codes, evidence=evidence or rounding_evidence)
     record = ExecutionRecord.from_batch(batch)
     if output is not None:
         save_execution(output, record)
@@ -113,6 +115,11 @@ class Chain:
             "report_digest": None if self.report is None else self.report.digest,
             "report_passed": None if self.report is None else self.report.passed,
             "execution_digest": None if self.execution is None else self.execution.digest,
+            "execution_rounding": (None if self.execution is None
+                                   else ("present" if self.execution.rounding is not None
+                                         else "missing")),
+            "execution_missing_sections": ([] if self.execution is None
+                                           else list(self.execution.missing_sections)),
             "recompiled": self.recompiled,
         }
 
