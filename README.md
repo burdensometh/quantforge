@@ -29,7 +29,14 @@ output path. Inspect an existing artifact with `quantforge inspect`.
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width
-vectors. A JSONL sample is a vector for a single input, an object keyed
+vectors. An Add merge may carry ordered per-channel scales for its two
+branches and its output (`add_scales.left`/`.right`/`.output`, or ordered
+scale arrays in the model `scales` map); each channel sums its two
+physical terms and rounds once to nearest even before saturation. The
+persisted scales and channel order are covered by the model digest and
+verified on reopen; scale-count or width mismatches are rejected before
+execution with the affected side named. Scalar-scale Add packages keep
+the original integer results. A JSONL sample is a vector for a single input, an object keyed
 by input port, or an object with a sample `id` and `inputs`. Blank lines
 are ignored. Values must be finite. Each sample is evaluated before
 its observations become visible to calibration.

@@ -8,7 +8,7 @@ from typing import Any
 
 from ..graph.model import Port
 from ..graph.tensor import IntVector
-from .model import DenseParameters, IntModel, IntNode
+from .model import AddChannelScales, DenseParameters, IntModel, IntNode
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +19,79 @@ class EndpointDelta:
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.name, "previous_width": self.previous, "current_width": self.current}
+
+
+@dataclass(frozen=True, slots=True)
+class AddScaleChannelDelta:
+    channel: int
+    previous_left: float | None
+    current_left: float | None
+    previous_right: float | None
+    current_right: float | None
+    previous_output: float | None
+    current_output: float | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "channel": self.channel,
+            "previous_left_scale": self.previous_left,
+            "current_left_scale": self.current_left,
+            "previous_right_scale": self.previous_right,
+            "current_right_scale": self.current_right,
+            "previous_output_scale": self.previous_output,
+            "current_output_scale": self.current_output,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AddScaleDelta:
+    previous: AddChannelScales | None
+    current: AddChannelScales | None
+    channels: tuple[AddScaleChannelDelta, ...]
+
+    @property
+    def aligned(self) -> bool:
+        return (self.previous is not None and self.current is not None
+                and len(self.previous.left) == len(self.current.left)
+                and len(self.previous.right) == len(self.current.right)
+                and len(self.previous.output) == len(self.current.output))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "previous": None if self.previous is None else self.previous.to_dict(),
+            "current": None if self.current is None else self.current.to_dict(),
+            "aligned": self.aligned,
+            "channels": [item.to_dict() for item in self.channels],
+        }
+
+
+def _add_scale_delta(previous: AddChannelScales | None,
+                      current: AddChannelScales | None) -> AddScaleDelta | None:
+    if previous is None and current is None:
+        return None
+    old_triple = None if previous is None else (previous.left, previous.right, previous.output)
+    new_triple = None if current is None else (current.left, current.right, current.output)
+    channels: list[AddScaleChannelDelta] = []
+    width = max(
+        (len(vector) for triple in (old_triple, new_triple) if triple is not None
+         for vector in triple),
+        default=0,
+    )
+    for channel in range(width):
+        def pick(triple: tuple[tuple[float, ...], ...] | None, side: int) -> float | None:
+            if triple is None:
+                return None
+            vector = triple[side]
+            return vector[channel] if channel < len(vector) else None
+        old_values = tuple(pick(old_triple, side) for side in range(3))
+        new_values = tuple(pick(new_triple, side) for side in range(3))
+        if old_values != new_values:
+            channels.append(AddScaleChannelDelta(channel, old_values[0], new_values[0],
+                                                 old_values[1], new_values[1],
+                                                 old_values[2], new_values[2]))
+    if not channels and previous == current:
+        return None
+    return AddScaleDelta(previous, current, tuple(channels))
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +180,7 @@ class NodeDelta:
     previous_width: int | None
     current_width: int | None
     dense: DenseDelta | None
+    add_scales: AddScaleDelta | None = None
 
     @property
     def wiring_changed(self) -> bool:
@@ -124,14 +198,18 @@ class NodeDelta:
             "current_width": self.current_width,
             "wiring_changed": self.wiring_changed,
             "dense": None if self.dense is None else self.dense.to_dict(),
+            "add_scales": None if self.add_scales is None else self.add_scales.to_dict(),
         }
 
 
 def _node_delta(name: str, previous: IntNode | None, current: IntNode | None) -> NodeDelta:
     dense = None
+    add_scales = None
     if previous is not None and current is not None:
         if previous.dense is not None and current.dense is not None and previous.dense != current.dense:
             dense = _dense_delta(previous.dense, current.dense)
+        if previous.add_scales != current.add_scales:
+            add_scales = _add_scale_delta(previous.add_scales, current.add_scales)
     return NodeDelta(
         name,
         None if previous is None else previous.op,
@@ -141,6 +219,7 @@ def _node_delta(name: str, previous: IntNode | None, current: IntNode | None) ->
         None if previous is None else previous.width,
         None if current is None else current.width,
         dense,
+        add_scales,
     )
 
 

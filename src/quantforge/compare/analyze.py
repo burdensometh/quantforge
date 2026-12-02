@@ -59,7 +59,7 @@ def compare(graph: Graph, model: IntModel, samples: Iterable[Any], *,
         integer = runner.run(sample, trace=True)
         assert integer.trace is not None
         for name in names:
-            scaled = tuple(value * model.scales[name] for value in integer.trace[name])
+            scaled = model.dequantize(name, integer.trace[name])
             errors[name].add(floated[name], scaled, f"comparison.{name}")
             saturation[name] = saturation[name].merge(integer.saturation[name])
         samples_seen += 1

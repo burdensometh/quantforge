@@ -117,17 +117,40 @@ def _dense(step: Step, inputs: tuple[Interval, ...]) -> tuple[ChannelBound, ...]
 def _ordinary(step: Step, sources: tuple[tuple[Interval, ...], ...]) -> tuple[ChannelBound, ...]:
     node = step.node
     if node.op == "add":
+        if step.add_ratios is not None:
+            return tuple(_cast(index, Interval(ratio.round(left.low, right.low),
+                                               ratio.round(left.high, right.high)))
+                         for index, (left, right, ratio) in enumerate(
+                             zip(sources[0], sources[1], step.add_ratios, strict=True)))
         conversion = step.add_ratio
         assert conversion is not None
         return tuple(_cast(index, Interval(conversion.round(left.low, right.low),
                                            conversion.round(left.high, right.high)))
                      for index, (left, right) in enumerate(zip(*sources, strict=True)))
     if node.op == "relu":
+        if step.channel_ratios is not None:
+            return tuple(_cast(index, Interval(ratio.round(max(item.low, 0)),
+                                               ratio.round(max(item.high, 0))))
+                         for index, (item, ratio) in enumerate(
+                             zip(sources[0], step.channel_ratios, strict=True)))
         conversion = step.ratios[0]
         return tuple(_cast(index, Interval(conversion.round(max(item.low, 0)),
                                            conversion.round(max(item.high, 0))))
                      for index, item in enumerate(sources[0]))
-    if node.op in ("identity", "concat"):
+    if node.op == "identity":
+        if step.channel_ratios is not None:
+            return tuple(_cast(index, Interval(ratio.round(item.low), ratio.round(item.high)))
+                         for index, (item, ratio) in enumerate(
+                             zip(sources[0], step.channel_ratios, strict=True)))
+        conversion = step.ratios[0]
+        return tuple(_cast(index, Interval(conversion.round(item.low), conversion.round(item.high)))
+                     for index, item in enumerate(sources[0]))
+    if node.op == "concat":
+        if step.flat_ratios is not None:
+            flattened = [item for source in sources for item in source]
+            return tuple(_cast(index, Interval(ratio.round(item.low), ratio.round(item.high)))
+                         for index, (item, ratio) in enumerate(
+                             zip(flattened, step.flat_ratios, strict=True)))
         intervals = (
             Interval(conversion.round(item.low), conversion.round(item.high))
             for conversion, source in zip(step.ratios, sources, strict=True)

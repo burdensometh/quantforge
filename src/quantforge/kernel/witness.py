@@ -8,6 +8,7 @@ from typing import Any
 
 from ..graph.contracts import fail
 from ..quant import IntModel, IntNode
+from ..quant.numeric import scale_at
 from .executor import Runner
 from .ops import Saturation
 
@@ -118,6 +119,22 @@ def _positions(model: IntModel, node: IntNode, index: int) -> tuple[tuple[str, i
     fail("index", f"trace.{node.name}", "concatenation index is outside source segments")
 
 
+def _operand_scale(model: IntModel, node: IntNode, ref: str, position: int) -> float:
+    """Scale of one traced operand at its channel position.
+
+    An Add node's explicit per-channel block declares the scales of its two
+    sides directly; every other operand uses the producing signal's
+    effective scale (scalar or per-channel vector).
+    """
+    block = node.add_scales
+    if node.op == "add" and block is not None:
+        if ref == node.inputs[0]:
+            return block.left[position]
+        if ref == node.inputs[1]:
+            return block.right[position]
+    return scale_at(model.output_scale_spec(ref), position)
+
+
 def _diagnose_dense(model: IntModel, node: IntNode, index: int,
                     inputs: tuple[int, ...]) -> DenseWitness:
     params = node.dense
@@ -160,10 +177,12 @@ def explain(model: IntModel, inputs: Any, targets: dict[str, tuple[int, ...]] | 
                 if node.dense is not None:
                     dense = _diagnose_dense(model, node, index, trace[node.inputs[0]])
                 else:
-                    operands = tuple(Operand(ref, pos, trace[ref][pos], model.scales[ref])
+                    operands = tuple(Operand(ref, pos, trace[ref][pos],
+                                             _operand_scale(model, node, ref, pos))
                                      for ref, pos in _positions(model, node, index))
             samples.append(ValueWitness(name, index, operation, trace[name][index],
-                                        model.scales[name], operands, dense))
+                                        scale_at(model.output_scale_spec(name), index),
+                                        operands, dense))
         witnesses.append(SignalWitness(name, model.widths[name], result.saturation[name],
                                        tuple(samples)))
     return ExecutionWitness(model.digest, codes, tuple(witnesses))

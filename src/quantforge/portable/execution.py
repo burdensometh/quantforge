@@ -73,7 +73,7 @@ class ResultRow:
             outputs = self.outputs[name]
             if len(codes) != model.widths[name]:
                 fail("width", location, name)
-            expected = tuple(item * model.scales[name] for item in codes)
+            expected = model.dequantize(name, codes)
             if outputs != expected:
                 fail("dequantization", f"{location}.{name}", "values disagree with integer codes")
 

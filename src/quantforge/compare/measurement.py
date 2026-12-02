@@ -10,6 +10,7 @@ from ..graph.contracts import fail
 from ..graph.model import Graph
 from ..kernel import Runner
 from ..quant import IntModel
+from ..quant.numeric import ScaleSpec, scale_at
 from .analyze import check_pair
 from .reference import float_reference, integer_reference
 
@@ -37,7 +38,7 @@ class Measurement:
 class SampleMeasurement:
     model_digest: str
     signal: str
-    scale: float
+    scale: ScaleSpec
     saturation: tuple[int, int]
     reference_saturation: tuple[int, int]
     channels: tuple[Measurement, ...]
@@ -46,7 +47,7 @@ class SampleMeasurement:
         return {
             "model_digest": self.model_digest,
             "signal": self.signal,
-            "scale": self.scale,
+            "scale": (list(self.scale) if isinstance(self.scale, tuple) else self.scale),
             "below": self.saturation[0],
             "above": self.saturation[1],
             "reference_below": self.reference_saturation[0],
@@ -64,12 +65,12 @@ def measure_sample(graph: Graph, model: IntModel, inputs: Any, signal: str) -> S
     executed = Runner(model).run(inputs, trace=True)
     assert executed.trace is not None
     trace = executed.trace[signal]
-    scale = model.scales[signal]
+    scale_spec = model.output_scale_spec(signal)
     rows = tuple(
-        Measurement(index, floated, code, code * scale, expected)
+        Measurement(index, floated, code, code * scale_at(scale_spec, index), expected)
         for index, (floated, code, expected) in enumerate(zip(float_result, trace, int_result.codes,
                                                                strict=True))
     )
     event = executed.saturation[signal]
-    return SampleMeasurement(model.digest, signal, scale, (event.below, event.above),
+    return SampleMeasurement(model.digest, signal, scale_spec, (event.below, event.above),
                              (int_result.below, int_result.above), rows)

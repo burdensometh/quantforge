@@ -140,10 +140,8 @@ def assess_recalibration(graph: Graph, previous: IntModel, candidate: IntModel,
         newer = second.run(sample.inputs, trace=True)
         assert older.trace is not None and newer.trace is not None
         for name, probe in probes.items():
-            previous_scale = previous.scales[name]
-            candidate_scale = candidate.scales[name]
-            old = tuple(code * previous_scale for code in older.trace[name])
-            new = tuple(code * candidate_scale for code in newer.trace[name])
+            old = previous.dequantize(name, older.trace[name])
+            new = candidate.dequantize(name, newer.trace[name])
             probe.observe(name, ordinal, sample, expected[name], old, new, older.saturation[name],
                           newer.saturation[name])
         count += 1

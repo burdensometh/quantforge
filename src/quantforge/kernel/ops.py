@@ -8,7 +8,7 @@ from typing import Iterable
 
 from ..graph.contracts import fail
 from ..graph.tensor import IntVector, Vector
-from ..quant.numeric import QMAX, QMIN, exact_float, snap
+from ..quant.numeric import QMAX, QMIN, ScaleSpec, exact_float, snap
 from ..quant.plan import Step
 
 
@@ -46,9 +46,16 @@ def bound(raw: Iterable[int]) -> tuple[IntVector, Saturation]:
     return tuple(result), Saturation(len(result), below, above)
 
 
-def encode(values: Vector, scale: float) -> tuple[IntVector, Saturation]:
-    unit = exact_float(scale)
-    return bound(snap(exact_float(value) / unit) for value in values)
+def encode(values: Vector, scale: ScaleSpec) -> tuple[IntVector, Saturation]:
+    if isinstance(scale, tuple):
+        raw = (
+            snap(exact_float(value) / exact_float(scale[channel]))
+            for channel, value in enumerate(values)
+        )
+    else:
+        unit = exact_float(scale)
+        raw = (snap(exact_float(value) / unit) for value in values)
+    return bound(raw)
 
 
 def _dense_raw(step: Step, inputs: IntVector) -> IntVector:
@@ -68,16 +75,32 @@ def apply(step: Step, inputs: tuple[IntVector, ...]) -> tuple[IntVector, Saturat
     if op == "dense":
         return bound(_dense_raw(step, inputs[0]))
     if op == "relu":
+        if step.channel_ratios is not None:
+            return bound(ratio.round(max(0, item))
+                          for item, ratio in zip(inputs[0], step.channel_ratios, strict=True))
         ratio = step.ratios[0]
         return bound(ratio.round(max(0, item)) for item in inputs[0])
     if op == "identity":
+        if step.channel_ratios is not None:
+            return bound(ratio.round(item)
+                         for item, ratio in zip(inputs[0], step.channel_ratios, strict=True))
         ratio = step.ratios[0]
         return bound(ratio.round(item) for item in inputs[0])
     if op == "concat":
+        if step.flat_ratios is not None:
+            flattened = (item for source in inputs for item in source)
+            return bound(ratio.round(item)
+                         for item, ratio in zip(flattened, step.flat_ratios, strict=True))
         return bound(ratio.round(item)
                      for source, ratio in zip(inputs, step.ratios, strict=True)
                      for item in source)
     if op == "add":
+        if step.add_ratios is not None:
+            # One physical-unit sum and exactly one nearest-even rounding per
+            # channel, using that channel's own left/right/output scales.
+            return bound(ratio.round(left, right)
+                         for left, right, ratio in zip(inputs[0], inputs[1],
+                                                        step.add_ratios, strict=True))
         ratio = step.add_ratio
         assert ratio is not None
         return bound(ratio.round(left, right) for left, right in zip(*inputs, strict=True))

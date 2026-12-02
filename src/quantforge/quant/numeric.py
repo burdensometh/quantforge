@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import math
-from typing import Any
+from typing import Any, Sequence
 
 from ..graph.contracts import fail, finite, integer
 
@@ -16,6 +16,23 @@ BIAS_MIN = -(1 << 63)
 BIAS_MAX = (1 << 63) - 1
 SCHEME = "symmetric-int8"
 ROUNDING = "nearest-even"
+
+# A signal scale is either one scale shared by every channel (legacy v1
+# scalar form) or an ordered tuple with one scale per channel, in channel
+# order.  The tuple form is what enables per-channel Add merges.
+ScaleSpec = float | tuple[float, ...]
+
+
+def scale_at(spec: ScaleSpec, channel: int) -> float:
+    """Return the scale for ``channel``; a scalar spec broadcasts to all."""
+    if isinstance(spec, tuple):
+        return spec[channel]
+    return spec
+
+
+def scale_width(spec: ScaleSpec) -> int | None:
+    """Return the declared channel count of a vector scale, else ``None``."""
+    return len(spec) if isinstance(spec, tuple) else None
 
 
 def scale_value(value: Any, location: str) -> float:
@@ -101,3 +118,23 @@ class AddRatio:
             right.numerator * (denominator // right.denominator),
             denominator,
         )
+
+
+def add_ratios_per_channel(left_scales: Sequence[float],
+                           right_scales: Sequence[float],
+                           output_scales: Sequence[float]) -> tuple[AddRatio, ...]:
+    """Build one exact combined Add ratio per channel.
+
+    Each channel uses its own two branch scales and its own output scale.
+    The construction is the scalar :meth:`AddRatio.between` applied
+    independently per channel, so a channel whose three scales equal the
+    legacy scalar scales performs the identical single nearest-even round.
+    """
+    if not (len(left_scales) == len(right_scales) == len(output_scales)):
+        fail("scale-count", "add.scales",
+             f"per-channel add scale counts disagree: left={len(left_scales)}, "
+             f"right={len(right_scales)}, output={len(output_scales)}")
+    return tuple(
+        AddRatio.between(left, right, output)
+        for left, right, output in zip(left_scales, right_scales, output_scales, strict=True)
+    )

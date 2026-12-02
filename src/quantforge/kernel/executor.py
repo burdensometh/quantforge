@@ -68,7 +68,7 @@ class Runner:
             values[node.name] = codes
             saturation[node.name] = events
         codes = {name: values[name] for name in self.model.outputs}
-        outputs = {name: tuple(value * self.model.scales[name] for value in values[name])
+        outputs = {name: self.model.dequantize(name, values[name])
                    for name in self.model.outputs}
         return IntRun(
             self.model.digest,

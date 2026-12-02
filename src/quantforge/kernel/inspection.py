@@ -8,6 +8,7 @@ from typing import Any
 
 from ..graph.contracts import fail
 from ..quant import IntModel, prepare
+from ..quant.model import AddChannelScales
 from ..quant.numeric import BIAS_MIN, BIAS_MAX, QMAX, ROUNDING, SCHEME
 
 
@@ -21,6 +22,7 @@ class NodeWork:
     max_abs_bias: int
     accumulator_bound: int | None
     conversions: int
+    add_scales: AddChannelScales | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +34,7 @@ class NodeWork:
             "max_abs_bias": self.max_abs_bias,
             "accumulator_bound": self.accumulator_bound,
             "conversions": self.conversions,
+            "add_scales": None if self.add_scales is None else self.add_scales.to_dict(),
         }
 
 
@@ -55,7 +58,8 @@ def work(model: IntModel) -> tuple[NodeWork, ...]:
                 for row, bias in zip(parameters.weights, parameters.bias, strict=True)
             )
         projections.append(NodeWork(node.name, node.op, incoming, node.width,
-                                    coefficients, max_abs_bias, accumulator_bound, node.width))
+                                    coefficients, max_abs_bias, accumulator_bound, node.width,
+                                    node.add_scales))
     return tuple(projections)
 
 
