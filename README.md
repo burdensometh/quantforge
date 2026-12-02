@@ -26,6 +26,14 @@ integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
 output path. Inspect an existing artifact with `quantforge inspect`.
 
+Pass one or more `--select-output SIGNAL` flags to `run` to evaluate only the
+named declared outputs and their necessary ancestors. Shared nodes run once,
+rows return the requested outputs' integer codes and dequantized values in
+request order, and saturation evidence covers only the signals that ran. The
+written execution keeps the model digest and records the selection so it can
+be reopened and checked; an unknown output is rejected up front. Without the
+flag the full graph runs and the v1 execution record is unchanged.
+
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width

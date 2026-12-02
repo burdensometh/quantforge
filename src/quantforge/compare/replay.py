@@ -77,6 +77,10 @@ def _metrics(expected: LayerReport, actual: LayerReport, differences: _Differenc
 
 def _compare_runs(previous: ExecutionRecord, current: ExecutionRecord,
                   model: IntModel, differences: _Differences) -> None:
+    if previous.reduced:
+        fail("selection", "replay.execution",
+             "reduced execution records cannot be replayed against a full-graph run; "
+             f"selected_outputs={list(previous.selected_outputs)}")
     differences.compare("execution.samples", len(previous.rows), len(current.rows))
     for index, (left, right) in enumerate(zip(previous.rows, current.rows), 1):
         for name in model.outputs:
