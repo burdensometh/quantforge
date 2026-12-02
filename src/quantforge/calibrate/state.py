@@ -55,6 +55,15 @@ def _read_map(value: Any, location: str, parse: Any) -> Mapping[str, Any]:
     })
 
 
+def _read_batches(value: Any, location: str) -> Mapping[str, str]:
+    if not isinstance(value, dict):
+        fail("type", location, "expected an object")
+    return MappingProxyType({
+        identifier(key, location): digest_text(entry, member(location, key))
+        for key, entry in value.items()
+    })
+
+
 @dataclass(frozen=True, slots=True)
 class Calibration:
     graph_digest: str
@@ -63,6 +72,7 @@ class Calibration:
     prefix: str
     signals: Mapping[str, Range]
     weights: Mapping[str, WeightRanges]
+    batches: Mapping[str, str] = MappingProxyType({})
 
     @property
     def digest(self) -> str:
@@ -73,7 +83,7 @@ class Calibration:
         return self.status == "frozen"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document = {
             "graph_digest": self.graph_digest,
             "status": self.status,
             "samples": self.samples,
@@ -81,6 +91,9 @@ class Calibration:
             "signals": {name: entry.to_dict() for name, entry in self.signals.items()},
             "weights": {name: entry.to_dict() for name, entry in self.weights.items()},
         }
+        if self.batches:
+            document["batches"] = dict(self.batches)
+        return document
 
     @classmethod
     def new(cls, graph: Graph) -> Calibration:
@@ -91,7 +104,7 @@ class Calibration:
     @classmethod
     def from_dict(cls, value: Any, location: str = "calibration") -> Calibration:
         obj = fields(value, location, {"graph_digest", "status", "samples", "prefix",
-                                       "signals", "weights"})
+                                       "signals", "weights"}, {"batches"})
         graph_digest = digest_text(obj["graph_digest"], member(location, "graph_digest"))
         status = enum_text(obj["status"], member(location, "status"), STATES)
         samples = integer(obj["samples"], member(location, "samples"), minimum=0)
@@ -102,7 +115,10 @@ class Calibration:
         weights = _read_map(obj["weights"], member(location, "weights"), WeightRanges.from_dict)
         if not signals or any(item.empty != (samples == 0) for item in signals.values()):
             fail("coverage", location, "signal emptiness disagrees with accepted sample count")
-        return cls(graph_digest, status, samples, prefix, signals, weights)
+        batches = _read_batches(obj.get("batches", {}), member(location, "batches"))
+        if batches and samples == 0:
+            fail("batch-ledger", location, "confirmed batches require accepted samples")
+        return cls(graph_digest, status, samples, prefix, signals, weights, batches)
 
     def check_graph(self, graph: Graph) -> None:
         if self.graph_digest != graph.digest:

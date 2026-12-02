@@ -12,6 +12,7 @@ from ..graph.tensor import Vector
 
 MAX_SAMPLE_BYTES = 8 * 1024 * 1024
 EMPTY_PREFIX = content_digest({"sample-prefix": 1})
+BATCH_DOMAIN = {"sample-batch": 1}
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,11 @@ def sample_digest(reference: str | None, inputs: Mapping[str, Vector]) -> str:
 
 def extend_prefix(previous: str, current: str) -> str:
     return content_digest([previous, current])
+
+
+def batch_digest(ordered_digests: list[str]) -> str:
+    """Fingerprint an ordered batch of accepted sample digests."""
+    return content_digest([BATCH_DOMAIN, ordered_digests])
 
 
 def read_stream(stream: BinaryIO, label: str) -> Iterator[Sample]:
