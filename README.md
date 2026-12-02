@@ -53,7 +53,14 @@ Use `python3 -m unittest discover -s tests -v` for the full suite.
 - `review-ranges` finds samples outside a frozen calibration range.
 - `diff-calibration` and `diff-model` describe changes between saved artifacts.
 - `preflight` propagates conservative code intervals from inputs through each
-  operator. Interval analysis may include values that cannot be attained together.
+  operator. Interval analysis may include values that cannot be attained
+  together. An Add of two Dense branches on one shared input is tightened to a
+  bias-only bound when both branch rescales are exact and never clip and the
+  effective coefficients are exact opposites; each bound reports its
+  `conservative` or `cancellation` basis and the supporting evidence.
+- `audit-integer` compares production integer traces with the scalar reference
+  and checks every reference code against the preflight bounds, locating any
+  out-of-bound code with its basis and bound.
 - `explain` shows runtime integer operands and Dense accumulators for one row.
 - `measure` pairs a selected row and layer with both independent references.
 - `audit-compile` checks the compiled scales, coefficients, bias and axis using

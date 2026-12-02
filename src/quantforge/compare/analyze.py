@@ -11,6 +11,7 @@ from ..calibrate.coverage import project
 from ..graph.contracts import fail, finite
 from ..graph.model import Graph
 from ..kernel import Runner, Saturation
+from ..kernel.bounds import preflight
 from ..quant import IntModel
 from .metrics import ErrorBuffer
 from .reference import float_reference, integer_reference
@@ -94,15 +95,46 @@ class IntegerMismatch:
 
 
 @dataclass(frozen=True, slots=True)
+class BoundViolation:
+    """A reference code from a legal sample that escapes its preflight bound."""
+
+    layer: str
+    sample: int
+    channel: int
+    code: int
+    low: int
+    high: int
+    basis: str
+    detail: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "layer": self.layer,
+            "sample": self.sample,
+            "channel": self.channel,
+            "code": self.code,
+            "bound": [self.low, self.high],
+            "basis": self.basis,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class IntegerAudit:
     model_digest: str
     samples: int
     signals_checked: int
     first_mismatch: IntegerMismatch | None
+    preflight: dict[str, Any] | None = None
+    bound_violations: tuple[BoundViolation, ...] = ()
 
     @property
     def passed(self) -> bool:
-        return self.samples != 0 and self.first_mismatch is None
+        return (
+            self.samples != 0
+            and self.first_mismatch is None
+            and not self.bound_violations
+        )
 
     def to_dict(self) -> dict[str, Any]:
         issue = self.first_mismatch
@@ -111,14 +143,33 @@ class IntegerAudit:
             "samples": self.samples,
             "signals_checked": self.signals_checked,
             "first_mismatch": None if issue is None else issue.to_dict(),
+            "preflight": self.preflight,
+            "bound_violations": [entry.to_dict() for entry in self.bound_violations],
             "passed": self.passed,
         }
 
 
-def audit_integer(model: IntModel, samples: Iterable[Any], *, codes: bool = False) -> IntegerAudit:
+def audit_integer(model: IntModel, samples: Iterable[Any], *, codes: bool = False,
+                  constraints: Mapping[str, Any] | None = None,
+                  max_bound_violations: int = 20) -> IntegerAudit:
+    """Compare production integer traces with the scalar reference.
+
+    The audit also runs the interval preflight (with the caller's input
+    constraints, or the full int8 range) and checks every reference code from
+    the legal samples against the propagated bounds. Both the conservative and
+    the exact-cancellation basis are carried as readable evidence, and any code
+    that falls outside its bound is reported as a located bound violation.
+    """
+
     runner = Runner(model)
     execute = runner.run_codes if codes else runner.run
+    bound_map = preflight(model, constraints).channel_map()
+    preflight_evidence = {
+        name: [entry.to_dict() for entry in channels]
+        for name, channels in bound_map.items()
+    }
     first = None
+    violations: list[BoundViolation] = []
     seen = 0
     checked = 0
     for ordinal, inputs in enumerate(samples, 1):
@@ -133,6 +184,16 @@ def audit_integer(model: IntModel, samples: Iterable[Any], *, codes: bool = Fals
             right = (current.below, current.above)
             if first is None and (expected.codes != actual or left != right):
                 first = IntegerMismatch(name, ordinal, expected.codes, actual, left, right)
+            for channel, code in enumerate(expected.codes):
+                bound = bound_map[name][channel]
+                if not bound.clipped.low <= code <= bound.clipped.high:
+                    if len(violations) < max_bound_violations:
+                        violations.append(BoundViolation(
+                            name, ordinal, channel, code,
+                            bound.clipped.low, bound.clipped.high,
+                            bound.basis, bound.detail,
+                        ))
             checked += 1
         seen += 1
-    return IntegerAudit(model.digest, seen, checked, first)
+    return IntegerAudit(model.digest, seen, checked, first,
+                        preflight_evidence, tuple(violations))
