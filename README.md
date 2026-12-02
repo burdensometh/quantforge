@@ -41,6 +41,14 @@ selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.
 
+Pass `--reuse MODEL` to `compile` to carry Dense integer parameters over
+from a previous compilation of the same graph, possibly from an earlier
+process; the flag may be repeated. A dense node is reused only when the
+donor model proves the same source graph and the node's input activation
+scale is unchanged, so a shifted shared upstream scale rebuilds exactly
+its consumers. The reused result is identical to a full compilation, and
+the reported work itemizes reused and rebuilt Dense coefficients.
+
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
 workload benchmark with `python3 benchmarks/workload.py`.

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .calibrate import Calibration, CalibrationSession, read_samples
 from .compare import Report, compare, load_report, save_report
@@ -49,13 +49,24 @@ def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str
 
 
 def compile_file(graph_path: str | Path, calibration_path: str | Path,
-                 output: str | Path) -> Compilation:
-    _different_paths((graph_path, calibration_path), output)
+                 output: str | Path, *,
+                 reuse: str | Path | Iterable[str | Path] | None = None) -> Compilation:
+    donors = _reuse_paths(reuse)
+    _different_paths((graph_path, calibration_path, *donors), output)
     graph = load_graph(graph_path)
     calibration = load_calibration(calibration_path)
-    compilation = compile_model(graph, calibration)
+    models = tuple(load_model(path) for path in donors)
+    compilation = compile_model(graph, calibration, reuse=models)
     save_model(output, compilation.model)
     return compilation
+
+
+def _reuse_paths(reuse: str | Path | Iterable[str | Path] | None) -> tuple[str | Path, ...]:
+    if reuse is None:
+        return ()
+    if isinstance(reuse, (str, Path)):
+        return (reuse,)
+    return tuple(reuse)
 
 
 def execute_file(model_path: str | Path, samples_path: str | Path, output: str | Path | None,

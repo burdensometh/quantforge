@@ -38,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
     compile_graph.add_argument("graph", type=Path)
     compile_graph.add_argument("calibration", type=Path)
     compile_graph.add_argument("-o", "--output", type=Path, required=True)
+    compile_graph.add_argument("--reuse", type=Path, action="append", metavar="MODEL",
+                               help="reuse dense parameters from a previous compilation "
+                                    "of the same graph; may be repeated")
 
     run = commands.add_parser("run", help="execute the loaded model over JSONL inputs")
     run.add_argument("model", type=Path)
@@ -103,7 +106,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                                resume=args.resume, keep_open=args.keep_open)
         return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
     if args.command == "compile":
-        compiled = compile_file(args.graph, args.calibration, args.output)
+        compiled = compile_file(args.graph, args.calibration, args.output, reuse=args.reuse)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0
     if args.command == "run":
         run = execute_file(args.model, args.samples, args.output, codes=args.codes)
