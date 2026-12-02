@@ -26,6 +26,14 @@ integer audit return 3 when the result does not pass their criteria. A
 comparison that exceeds a limit still writes its result when given an
 output path. Inspect an existing artifact with `quantforge inspect`.
 
+Dense nodes stream their coefficient table through tiles bounded by a
+temporary workspace budget. The budget is a count of bytes for one sample's
+product temporaries; `run --workspace-bytes N` or `Runner(model,
+workspace_bytes=N)` selects the plan at preparation time. A budget too small
+for any tile is rejected before sampling and names every affected Dense layer.
+The default is 64 KiB. Tiling changes neither integer accumulation, the
+nearest-even requantization, nor the two saturation directions.
+
 The input graph is a v1 JSON document. It declares named vectors, nodes,
 and ordered outputs. Dense weights declare `out-in` or `in-out` layout.
 Dense, ReLU, Add, Concat and Identity are supported over fixed-width
@@ -43,7 +51,9 @@ Compilation requires a frozen calibration containing a sample.
 
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
-workload benchmark with `python3 benchmarks/workload.py`.
+workload benchmark with `python3 benchmarks/workload.py`; its
+`python_peak_traced_bytes` covers only the per-sample execution phase and the
+script reports the like-for-like whole-table peak beside it.
 Use `python3 -m unittest discover -s tests -v` for the full suite.
 
 ## Read-only diagnostics

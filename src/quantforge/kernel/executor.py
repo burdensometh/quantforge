@@ -55,9 +55,10 @@ def _bind_codes(model: IntModel, inputs: Any) -> dict[str, IntVector]:
 
 
 class Runner:
-    def __init__(self, model: IntModel) -> None:
+    def __init__(self, model: IntModel, *, workspace_bytes: int | None = None) -> None:
         self.model = model
-        self.plan = prepare(model)
+        self.workspace_bytes = workspace_bytes
+        self.plan = prepare(model, workspace_bytes=workspace_bytes)
 
     def _execute(self, values: dict[str, IntVector],
                  saturation: dict[str, Saturation], *, trace: bool) -> IntRun:

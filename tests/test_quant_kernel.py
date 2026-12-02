@@ -10,8 +10,9 @@ from quantforge.graph import QuantForgeError
 from quantforge.kernel import Runner
 from quantforge.kernel.inspection import work
 from quantforge.portable import load_graph
-from quantforge.quant import IntModel, compile_model
-from quantforge.quant.numeric import choose_scale, nearest_even
+from quantforge.quant import IntModel, compile_model, prepare
+from quantforge.quant.numeric import BIAS_MAX, choose_scale, nearest_even
+from quantforge.quant.plan import MINIMUM_WORKSPACE_BYTES, PACKET_OVERHEAD_BYTES, CELL_BYTES
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -102,3 +103,76 @@ class QuantizationTests(unittest.TestCase):
         self.assertEqual(batch.samples, 0)
         self.assertTrue(all(not item.values for item in batch.saturation.values()))
         self.assertFalse(audit_integer(self.compiled.model, ()).passed)
+
+    def _rectangular_model(self, input_width: int, output_width: int, *,
+                           bias: int | None = None) -> IntModel:
+        model = self.compiled.model
+        biases = [0] * output_width if bias is None else [bias] * output_width
+        return IntModel.from_dict({
+            "name": "rect",
+            "graph_digest": model.graph_digest,
+            "calibration_digest": model.calibration_digest,
+            "scheme": "symmetric-int8",
+            "rounding": "nearest-even",
+            "inputs": [{"id": "x", "width": input_width}],
+            "outputs": ["y"],
+            "scales": {"x": 1.0, "y": 1.0},
+            "nodes": [{"id": "y", "op": "dense", "width": output_width, "inputs": ["x"],
+                       "dense": {"source_axis": 0,
+                                 "weight_scales": [1.0] * output_width,
+                                 "weights": [[((row * 53 + col * 29) % 255) - 127
+                                              for col in range(input_width)]
+                                             for row in range(output_width)],
+                                 "bias": biases}}],
+        })
+
+    def test_workspace_budget_selects_an_executable_tile(self):
+        model = self._rectangular_model(127, 67)
+        small = prepare(model, workspace_bytes=4096)
+        tile = small.steps[0].tile
+        self.assertIsNotNone(tile)
+        self.assertLessEqual(tile.workspace_bytes, 4096)
+        self.assertEqual(PACKET_OVERHEAD_BYTES + tile.rows * tile.columns * CELL_BYTES,
+                         tile.workspace_bytes)
+        self.assertGreaterEqual(tile.rows, 1)
+        self.assertGreaterEqual(tile.columns, 1)
+        wide = prepare(model, workspace_bytes=4 * 1024 * 1024)
+        self.assertEqual((wide.steps[0].tile.rows, wide.steps[0].tile.columns), (67, 127))
+
+    def test_insufficient_budget_names_dense_layers_before_execution(self):
+        model = self._rectangular_model(127, 67)
+        with self.assertRaisesRegex(QuantForgeError, "Dense layer") as caught:
+            Runner(model, workspace_bytes=MINIMUM_WORKSPACE_BYTES - 1)
+        self.assertIn("y", str(caught.exception))
+        with self.assertRaisesRegex(QuantForgeError, "y"):
+            prepare(model, workspace_bytes=0)
+
+    def test_every_budget_matches_the_independent_integer_reference(self):
+        randomizer = random.Random(1907)
+        for input_width, output_width in ((127, 67), (127, 66), (129, 67), (1, 1), (7, 3)):
+            model = self._rectangular_model(input_width, output_width)
+            rows = [tuple(randomizer.randint(-127, 127) for _ in range(input_width))
+                    for _ in range(4)]
+            expected = [integer_reference(model, row, codes=True)["y"] for row in rows]
+            for budget in (MINIMUM_WORKSPACE_BYTES, 512, 4096, 32768, 4 * 1024 * 1024):
+                with self.subTest(width=(input_width, output_width), budget=budget):
+                    runner = Runner(model, workspace_bytes=budget)
+                    actual = [runner.run_codes({"x": row}) for row in rows]
+                    self.assertEqual([run.codes["y"] for run in actual],
+                                     [item.codes for item in expected])
+                    self.assertEqual([(run.saturation["y"].below, run.saturation["y"].above)
+                                      for run in actual],
+                                     [(item.below, item.above) for item in expected])
+
+    def test_odd_tail_and_large_bias_keep_both_saturation_directions(self):
+        model = self._rectangular_model(127, 67, bias=BIAS_MAX)
+        row = tuple(127 for _ in range(127))
+        reference = integer_reference(model, row, codes=True)["y"]
+        for budget in (MINIMUM_WORKSPACE_BYTES, 3000, 4 * 1024 * 1024):
+            with self.subTest(budget=budget):
+                run = Runner(model, workspace_bytes=budget).run_codes({"x": row})
+                self.assertEqual(run.codes["y"], reference.codes)
+                self.assertEqual((run.saturation["y"].below, run.saturation["y"].above),
+                                 (reference.below, reference.above))
+        self.assertEqual(reference.above, 67)
+        self.assertEqual(reference.below, 0)

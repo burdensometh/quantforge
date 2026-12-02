@@ -52,15 +52,34 @@ def encode(values: Vector, scale: float) -> tuple[IntVector, Saturation]:
 
 
 def _dense_raw(step: Step, inputs: IntVector) -> IntVector:
+    """Accumulate each channel as an exact integer over a tiled product table.
+
+    The coefficients are visited in rectangular tiles of at most
+    ``step.tile.rows`` channels by ``step.tile.columns`` inputs.  No tile is
+    larger than the plan's temporary workspace budget, and the running
+    accumulator is a Python integer, so the result, the nearest-even
+    requantization and both saturation directions do not depend on the tiling
+    or on the input width parity.
+    """
     params = step.node.dense
-    assert params is not None
-    terms = tuple(tuple(value * coefficient for value, coefficient in
-                        zip(inputs, weights, strict=True))
-                  for weights in params.weights)
-    return tuple(
-        ratio.round(bias + sum(row))
-        for row, bias, ratio in zip(terms, params.bias, step.ratios, strict=True)
-    )
+    tile = step.tile
+    assert params is not None and tile is not None
+    width = len(inputs)
+    raw = [0] * len(params.weights)
+    for start in range(0, len(params.weights), tile.rows):
+        stop = min(start + tile.rows, len(params.weights))
+        totals = list(params.bias[start:stop])
+        for column in range(0, width, tile.columns):
+            end = min(column + tile.columns, width)
+            products = [[inputs[index] * weights[index]
+                         for index in range(column, end)]
+                        for weights in params.weights[start:stop]]
+            for offset, row in enumerate(products):
+                totals[offset] += sum(row)
+        for offset, (total, ratio) in enumerate(zip(totals, step.ratios[start:stop],
+                                                   strict=True)):
+            raw[start + offset] = ratio.round(total)
+    return tuple(raw)
 
 
 def apply(step: Step, inputs: tuple[IntVector, ...]) -> tuple[IntVector, Saturation]:

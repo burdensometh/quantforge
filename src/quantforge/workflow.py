@@ -59,11 +59,12 @@ def compile_file(graph_path: str | Path, calibration_path: str | Path,
 
 
 def execute_file(model_path: str | Path, samples_path: str | Path, output: str | Path | None,
-                 *, codes: bool = False) -> ExecutionRecord:
+                 *, codes: bool = False,
+                 workspace_bytes: int | None = None) -> ExecutionRecord:
     if output is not None:
         _different_paths((model_path, samples_path), output)
     model = load_model(model_path)
-    runner = Runner(model)
+    runner = Runner(model, workspace_bytes=workspace_bytes)
     batch = runner.run_batch((sample.inputs for sample in read_samples(samples_path)), codes=codes)
     record = ExecutionRecord.from_batch(batch)
     if output is not None:

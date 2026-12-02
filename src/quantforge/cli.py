@@ -44,6 +44,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("samples", type=Path)
     run.add_argument("-o", "--output", type=Path)
     run.add_argument("--codes", action="store_true", help="consume pre-encoded int8 vectors")
+    run.add_argument("--workspace-bytes", type=int, metavar="N",
+                     help="temporary Dense workspace budget per sample, in bytes")
 
     score = commands.add_parser("compare", help="measure layer error against the floating reference")
     score.add_argument("graph", type=Path)
@@ -106,7 +108,8 @@ def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         compiled = compile_file(args.graph, args.calibration, args.output)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0
     if args.command == "run":
-        run = execute_file(args.model, args.samples, args.output, codes=args.codes)
+        run = execute_file(args.model, args.samples, args.output, codes=args.codes,
+                           workspace_bytes=args.workspace_bytes)
         return {"digest": run.digest, "payload": run.to_dict()}, 0
     if args.command == "compare":
         limits = None if args.limits is None else read_document(args.limits)
