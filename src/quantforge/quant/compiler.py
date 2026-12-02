@@ -59,7 +59,7 @@ def compile_model(graph: Graph, calibration: Calibration) -> Compilation:
     scales = {}
     constants = []
     for name in graph.signal_names:
-        observed = calibration.signals[name]
+        observed = calibration.ranges[name]
         max_abs = observed.magnitude
         if max_abs is None:
             fail("empty-range", f"compile.{name}", "signal has no observations")

@@ -54,7 +54,7 @@ def project(graph: Graph, calibration: Calibration) -> tuple[Coverage, ...]:
         Coverage(
             signal,
             graph.widths[signal],
-            calibration.signals[signal],
+            calibration.ranges[signal],
             calibration.samples,
             signal in outputs,
         )

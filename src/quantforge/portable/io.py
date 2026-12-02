@@ -1,5 +1,5 @@
 
-"""Canonical v1 envelopes and atomic local file replacement."""
+"""Canonical versioned envelopes and atomic local file replacement."""
 
 from __future__ import annotations
 
@@ -22,18 +22,19 @@ class Envelope:
     kind: str
     digest: str
     payload: Any
+    version: int = 1
 
     def to_bytes(self) -> bytes:
         return json_bytes({
-            "version": 1,
+            "version": self.version,
             "kind": self.kind,
             "digest": self.digest,
             "payload": self.payload,
         }) + b"\n"
 
 
-def envelope(kind: str, payload: Any) -> Envelope:
-    return Envelope(kind, content_digest(payload), payload)
+def envelope(kind: str, payload: Any, *, version: int = 1) -> Envelope:
+    return Envelope(kind, content_digest(payload), payload, version)
 
 
 def read_document(path: str | Path) -> Any:
@@ -45,10 +46,13 @@ def read_document(path: str | Path) -> Any:
     return strict_loads(raw, str(target))
 
 
-def read_envelope(path: str | Path, kind: str) -> Envelope:
+def read_envelope(path: str | Path, kind: str, *,
+                  versions: tuple[int, ...] = (1, 2)) -> Envelope:
     location = str(path)
     obj = fields(read_document(path), location, {"kind", "version", "digest", "payload"})
-    integer(obj["version"], f"{location}.version", minimum=1, maximum=1)
+    version = integer(obj["version"], f"{location}.version", minimum=1, maximum=2)
+    if version not in versions:
+        fail("version", location, f"supported versions are {', '.join(map(str, versions))}")
     if obj["kind"] != kind:
         fail("kind", location, f"expected {kind}")
     digest = digest_text(obj["digest"], f"{location}.digest")
@@ -58,7 +62,7 @@ def read_envelope(path: str | Path, kind: str) -> Envelope:
         fail("canonical-json", location, str(exc))
     if digest != calculated:
         fail("checksum", location, "payload digest disagrees with the envelope")
-    return Envelope(kind, digest, obj["payload"])
+    return Envelope(kind, digest, obj["payload"], version)
 
 
 def _sync_directory(directory: Path) -> None:
@@ -98,7 +102,7 @@ def write_document(path: str | Path, value: Any, *, hook: WriteHook | None = Non
 
 
 def write_envelope(path: str | Path, kind: str, payload: Any,
-                   *, hook: WriteHook | None = None) -> str:
-    record = envelope(kind, payload)
+                   *, hook: WriteHook | None = None, version: int = 1) -> str:
+    record = envelope(kind, payload, version=version)
     atomic_bytes(path, record.to_bytes(), hook=hook)
     return record.digest

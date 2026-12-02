@@ -41,6 +41,19 @@ selects the unprocessed suffix. Sample IDs contribute to the accepted
 prefix evidence. An empty calibration can be inspected and saved.
 Compilation requires a frozen calibration containing a sample.
 
+Calibration caches are version 2: every observed signal and Dense weight is
+bound to a provenance digest covering its input ancestors, weights, layout
+and operator contract. Reuse a cache on a changed graph with
+`quantforge calibrate GRAPH SAMPLES --reuse CACHE -o OUT.qf`. Entries whose
+provenance and calibration data identity still match are retained; every
+changed signal and its affected downstream subtree is re-observed, and
+compilation is blocked until full coverage is restored. Whole-graph version
+1 caches remain readable but require their original graph; upgrade one with
+`quantforge migrate-calibration GRAPH V1-CACHE -o V2-CACHE.qf`. The
+migration never modifies the source and an interrupted conversion leaves
+the v1 cache readable, so retrying from the same starting point is
+idempotent.
+
 See [the v1 format](docs/v1.md) for storage and arithmetic. Run the
 fixture demo with `python3 examples/demo.py out/demo`. Run the core
 workload benchmark with `python3 benchmarks/workload.py`.

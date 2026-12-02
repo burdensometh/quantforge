@@ -80,9 +80,9 @@ def diff_calibration(graph: Graph, previous: Calibration, current: Calibration) 
     previous.check_graph(graph)
     current.check_graph(graph)
     changed = tuple(
-        RangeDelta(name, previous.signals[name], current.signals[name])
+        RangeDelta(name, previous.ranges[name], current.ranges[name])
         for name in graph.signal_names
-        if previous.signals[name] != current.signals[name]
+        if previous.ranges[name] != current.ranges[name]
     )
     return CalibrationDelta(previous.digest, current.digest, previous.status, current.status,
                             previous.samples, current.samples, previous.prefix == current.prefix,

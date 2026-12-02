@@ -18,7 +18,7 @@ from .kernel.inspection import summarize
 from .portable import load_calibration, load_execution, load_graph, load_model
 from .portable.io import read_document
 from .workflow import audit_file, calibrate_file, check_chain, compare_file
-from .workflow import compile_file, execute_file
+from .workflow import compile_file, execute_file, migrate_calibration_file, reuse_calibration
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -33,6 +33,15 @@ def _parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--checkpoint", action="store_true", help="persist each accepted row")
     calibrate.add_argument("--resume", action="store_true", help="append fresh rows to an open checkpoint")
     calibrate.add_argument("--keep-open", action="store_true", help="leave a checkpoint collecting")
+    calibrate.add_argument("--reuse", type=Path, metavar="CACHE",
+                           help="reuse per-signal ranges from an existing calibration cache")
+
+    migrate = commands.add_parser(
+        "migrate-calibration",
+        help="upgrade a whole-graph v1 calibration cache to per-signal v2 provenance")
+    migrate.add_argument("graph", type=Path)
+    migrate.add_argument("source", type=Path)
+    migrate.add_argument("-o", "--output", type=Path, required=True)
 
     compile_graph = commands.add_parser("compile", help="write a portable v1 int8 model")
     compile_graph.add_argument("graph", type=Path)
@@ -99,9 +108,18 @@ def _inspect(args: argparse.Namespace) -> dict[str, Any]:
 
 def _dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.command == "calibrate":
+        if args.reuse is not None:
+            result = reuse_calibration(
+                args.graph, args.samples, args.reuse, args.output,
+                checkpoint=args.checkpoint, resume=args.resume, keep_open=args.keep_open)
+            return {"digest": result.state.digest, "status": result.state.status,
+                    "samples": result.state.samples, "reuse": result.plan.to_dict()}, 0
         state = calibrate_file(args.graph, args.samples, args.output, checkpoint=args.checkpoint,
                                resume=args.resume, keep_open=args.keep_open)
         return {"digest": state.digest, "status": state.status, "samples": state.samples}, 0
+    if args.command == "migrate-calibration":
+        migration = migrate_calibration_file(args.graph, args.source, args.output)
+        return migration.to_dict(), 0
     if args.command == "compile":
         compiled = compile_file(args.graph, args.calibration, args.output)
         return {"digest": compiled.model.digest, "work": compiled.facts.to_dict()}, 0

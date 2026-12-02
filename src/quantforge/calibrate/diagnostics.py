@@ -133,7 +133,7 @@ def review_ranges(graph: Graph, calibration: Calibration, rows: Iterable[Sample]
     for name in names:
         if name not in calibration.signals:
             fail("selection", "range-review.signals", f"unknown signal {name}")
-        probes[name] = _RangeProbe(calibration.signals[name])
+        probes[name] = _RangeProbe(calibration.ranges[name])
     prefix = EMPTY_PREFIX
     samples = 0
     for ordinal, sample in enumerate(rows, 1):

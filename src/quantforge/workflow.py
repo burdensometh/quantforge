@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from .calibrate import Calibration, CalibrationSession, read_samples
+from .calibrate.reuse import ReusePlan, build_reused_state, feed_identity, plan_reuse
 from .compare import Report, compare, load_report, save_report
 from .compare.analyze import IntegerAudit, audit_integer, check_pair
 from .graph.contracts import fail
 from .graph.model import Graph
 from .kernel import Runner
-from .portable import ExecutionRecord, load_calibration, load_execution, load_graph
-from .portable import load_model, open_checkpoint, save_calibration, save_execution, save_model
+from .portable import ExecutionRecord, MigrationResult, load_calibration, load_execution
+from .portable import load_calibration_cache, load_graph, load_model, migrate_calibration
+from .portable import open_checkpoint, save_calibration, save_execution, save_model
 from .quant import Compilation, IntModel, compile_model
 
 
@@ -46,6 +48,58 @@ def calibrate_file(graph_path: str | Path, samples_path: str | Path, output: str
     if not checkpoint:
         save_calibration(output, state)
     return state
+
+
+@dataclass(frozen=True, slots=True)
+class ReuseResult:
+    state: Calibration
+    plan: ReusePlan
+
+
+def reuse_calibration(graph_path: str | Path, samples_path: str | Path,
+                      cache_path: str | Path, output: str | Path, *,
+                      checkpoint: bool = False, resume: bool = False,
+                      keep_open: bool = False) -> ReuseResult:
+    """Re-collect only the signals whose provenance or data identity changed.
+
+    Entries whose provenance and calibration data identity still match are
+    retained verbatim; every changed signal and its affected downstream
+    subtree start empty and are re-observed from the supplied feed. The
+    frozen state passes full coverage checks before it can be compiled.
+    """
+    _different_paths((graph_path, samples_path, cache_path), output)
+    if resume and not checkpoint:
+        fail("argument", "calibrate", "resume requires a checkpoint")
+    if keep_open and not checkpoint:
+        fail("argument", "calibrate", "keep-open requires a checkpoint")
+    if resume:
+        fail("argument", "calibrate",
+             "resume continues an existing checkpoint; drop --reuse and select the unprocessed suffix")
+    graph = load_graph(graph_path)
+    cache = load_calibration_cache(cache_path, graph)
+    prefix, count = feed_identity(graph, read_samples(samples_path))
+    plan = plan_reuse(graph, cache, prefix=prefix, samples=count)
+    if checkpoint:
+        session = open_checkpoint(output, graph, reuse_path=cache_path,
+                                  samples_path=samples_path)
+        active_plan = session.plan
+    else:
+        seed = build_reused_state(graph, cache, plan)
+        session = CalibrationSession(graph, seed, plan=plan)
+        active_plan = plan
+        session.observe_all(read_samples(samples_path))
+        state = session.state if keep_open else session.freeze()
+        save_calibration(output, state)
+        return ReuseResult(state, active_plan)
+    session.observe_all(read_samples(samples_path))
+    state = session.state if keep_open else session.freeze()
+    return ReuseResult(state, active_plan)
+
+
+def migrate_calibration_file(graph_path: str | Path, source: str | Path,
+                             destination: str | Path) -> MigrationResult:
+    graph = load_graph(graph_path)
+    return migrate_calibration(source, destination, graph)
 
 
 def compile_file(graph_path: str | Path, calibration_path: str | Path,

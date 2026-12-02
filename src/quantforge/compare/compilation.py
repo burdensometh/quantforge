@@ -97,7 +97,7 @@ def audit_compilation(graph: Graph, frozen: Calibration, executable: IntModel, *
     audit.check("calibration_digest", frozen.digest, executable.calibration_digest)
     expected_scales = {}
     for name in graph.signal_names:
-        stats = frozen.signals[name]
+        stats = frozen.ranges[name]
         assert stats.low is not None and stats.high is not None
         location = f"scales.{name}"
         scale = _target_scale(stats.low, stats.high, location)

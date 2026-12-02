@@ -42,10 +42,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(chain.model.digest, self.built.digest)
         self.assertTrue(chain.report.passed)
         self.assertGreater(chain.execution.saturation["features"].above, 0)
-        for path in (self.cal, self.model, self.result, self.report):
+        for path in (self.model, self.result, self.report):
             envelope = json.loads(path.read_bytes())
             self.assertEqual(envelope["version"], 1)
             self.assertEqual(envelope["digest"], content_digest(envelope["payload"]))
+        calibration_envelope = json.loads(self.cal.read_bytes())
+        self.assertEqual(calibration_envelope["version"], 2)
+        self.assertEqual(calibration_envelope["digest"],
+                         content_digest(calibration_envelope["payload"]))
 
     def test_deterministic_original_v1_writer(self):
         copy = self.root / "repeat.qf"
